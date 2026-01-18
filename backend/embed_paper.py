@@ -1,6 +1,7 @@
 import torch
 import faiss
 import numpy as np
+import dashscope
 from sentence_transformers import SentenceTransformer
 import os
 import pickle
@@ -29,439 +30,66 @@ except ImportError:
 from tqdm import tqdm
 
 class PaperEmbedding:
+    """使用 dashscope TextEmbedding 的轻量嵌入器（text-embedding-v4，1024维）。"""
     def __init__(self, use_gpu: bool = True, model_path: str = None):
-        self.model = None
-        self._is_loaded = False
-        self._lock = threading.Lock()
-        self._last_used_time = time.time()
-        self._keep_alive_seconds = 30 * 60  # 30分钟
-        self._shutdown_requested = False
-        
-        # 强制使用gte-Qwen2-7B-instruct模型
-        if model_path is None:
-            self.model_path = r"C:\Users\xiongyuchen\.cache\huggingface\hub\models--Alibaba-NLP--gte-Qwen2-7B-instruct\snapshots\132a598ddb894f1fada52b5f124a429c48fc7aa1"
-        else:
-            self.model_path = model_path
-        
-        print(f"🎯 强制使用 gte-Qwen2-7B-instruct 模型")
-        print(f"模型路径: {self.model_path}")
-        
-        # 针对大型模型的内存优化设置
-        self._setup_large_model_environment()
-        
-        # 设备选择策略：优先GPU，但使用更保守的内存管理
-        if use_gpu and torch.cuda.is_available():
-            try:
-                # 检查GPU内存
-                torch.cuda.empty_cache()
-                total_memory = torch.cuda.get_device_properties(0).total_memory
-                allocated_memory = torch.cuda.memory_allocated()
-                available_memory = total_memory - allocated_memory
-                
-                # gte-Qwen2-7B-instruct需要大量内存，设置更高阈值
-                if available_memory > 8 * 1024**3:  # 需要至少8GB可用内存
-                    self.device = torch.device('cuda')
-                    print(f"✅ 使用GPU: {torch.cuda.get_device_name()}")
-                    print(f"可用内存: {available_memory/1024**3:.1f}GB")
-                else:
-                    self.device = torch.device('cpu')
-                    print(f"⚠️ GPU内存不足，切换到CPU模式")
-                    print(f"可用内存: {available_memory/1024**3:.1f}GB < 8GB阈值")
-            except Exception as e:
-                self.device = torch.device('cpu')
-                print(f"GPU检测失败，使用CPU: {e}")
-        else:
-            self.device = torch.device('cpu')
-            print("使用CPU模式")
-        
-        # 禁用轻量级模型回退，强制使用指定模型
-        self._use_lightweight_model = False
+        self.model_name = "text-embedding-v4"
+        self.embedding_dim = 1024
 
-        # 启动内存管理线程
-        self._start_memory_manager()
-        
-        # 预加载模型
-        self._init_model()
-        
-        # 注册退出清理
-        atexit.register(self._cleanup_on_exit)
+    def _call_embeddings(self, inputs: List[str]) -> np.ndarray:
+        if not inputs:
+            return np.zeros((0, self.embedding_dim), dtype=np.float32)
 
-    def _start_memory_manager(self):
-        """启动内存管理线程"""
-        self._memory_manager_thread = threading.Thread(target=self._memory_manager_worker, daemon=True)
-        self._memory_manager_thread.start()
+        resp = dashscope.TextEmbedding.call(
+            model=self.model_name,
+            input=inputs,
+            dimension=self.embedding_dim
+        )
 
-    def _memory_manager_worker(self):
-        """内存管理后台线程"""
-        while not self._shutdown_requested:
-            try:
-                time.sleep(60)  # 每分钟检查一次
-                
-                if self._is_loaded and self.model is not None:
-                    idle_time = time.time() - self._last_used_time
-                    
-                    # 如果超过保持时间，清理GPU内存
-                    if idle_time > self._keep_alive_seconds:
-                        print(f"🕐 模型已空闲 {idle_time/60:.1f}分钟，清理GPU内存...")
-                        self._safe_clear_model()
-                        
-            except Exception as e:
-                print(f"内存管理线程错误: {e}")
+        embs = []
+        for item in resp.output.get('embeddings', []):
+            embs.append(item.get('embedding'))
 
-    def _safe_clear_model(self):
-        """安全清理模型，保留结构但释放GPU内存"""
-        with self._lock:
-            if self.model is not None and self._is_loaded:
-                try:
-                    # 将模型移动到CPU以释放GPU内存
-                    if hasattr(self.model, 'to'):
-                        self.model.to('cpu')
-                    
-                    # 清理GPU缓存
-                    if torch.cuda.is_available():
-                        torch.cuda.empty_cache()
-                        torch.cuda.synchronize()
-                    
-                    self._is_loaded = False
-                    print("✅ 已释放GPU内存，模型保持在CPU")
-                    
-                except Exception as e:
-                    print(f"清理模型时出错: {e}")
-
-    def _restore_model_to_gpu(self):
-        """将模型恢复到GPU"""
-        with self._lock:
-            if self.model is not None and not self._is_loaded and self.device.type == 'cuda':
-                try:
-                    print("🔄 恢复模型到GPU...")
-                    self.model.to(self.device)
-                    self._is_loaded = True
-                    print("✅ 模型已恢复到GPU")
-                except Exception as e:
-                    print(f"恢复模型到GPU失败: {e}")
-                    # 如果恢复失败，保持在CPU模式
-                    self.device = torch.device('cpu')
-
-    def _setup_large_model_environment(self):
-        """针对大型模型的内存优化环境设置"""
-        # 内存分配策略优化
-        os.environ['PYTORCH_CUDA_ALLOC_CONF'] = 'expandable_segments:True,max_split_size_mb:64'
-        os.environ['CUDA_LAUNCH_BLOCKING'] = '0'
-        
-        # 针对大模型的优化设置
-        os.environ['TRANSFORMERS_OFFLINE'] = '0'
-        os.environ['HF_HUB_DISABLE_SYMLINKS_WARNING'] = '1'
-        os.environ['TOKENIZERS_PARALLELISM'] = 'false'
-        
-        # 禁用梯度计算以节省内存
-        torch.set_grad_enabled(False)
-        
-        # 设置CUDA优化
-        if torch.cuda.is_available():
-            torch.backends.cudnn.benchmark = False
-            torch.backends.cuda.matmul.allow_tf32 = True  # 允许TF32，平衡精度和性能
-        
-        # SSL设置
-        os.environ['CURL_CA_BUNDLE'] = ''
-        os.environ['REQUESTS_CA_BUNDLE'] = ''
-        try:
-            ssl._create_default_https_context = ssl._create_unverified_context
-        except:
-            pass
-
-    def _ensure_model_loaded(self):
-        """确保模型已加载并更新使用时间"""
-        if not self._is_loaded:
-            self._restore_model_to_gpu()
-        
-        self._last_used_time = time.time()
-
-    def _init_model(self):
-        """初始化模型 - 针对gte-Qwen2-7B-instruct优化"""
-        with self._lock:
-            if self._is_loaded:
-                return
-                
-            print(f"🚀 正在预加载 gte-Qwen2-7B-instruct 模型到 {self.device}...")
-            
-            # 彻底清理内存
-            self._force_memory_cleanup()
-            
-            try:
-                start_time = time.time()
-                
-                if self.device.type == 'cuda':
-                    # GPU加载：使用float16和内存优化
-                    print("使用GPU优化加载策略...")
-                    self.model = SentenceTransformer(
-                        self.model_path,
-                        device=self.device,
-                        trust_remote_code=True,
-                        model_kwargs={
-                            'torch_dtype': torch.float16,  # 使用半精度节省内存
-                            'low_cpu_mem_usage': True,
-                            'attn_implementation': 'eager'  # 避免内存问题
-                        }
-                    )
-                else:
-                    # CPU加载
-                    print("使用CPU加载策略...")
-                    self.model = SentenceTransformer(
-                        self.model_path,
-                        device=self.device,
-                        trust_remote_code=True,
-                        model_kwargs={
-                            'low_cpu_mem_usage': True
-                        }
-                    )
-                
-                # 模型优化设置
-                self.model.max_seq_length = 256  # 限制序列长度以节省内存
-                
-                load_time = time.time() - start_time
-                print(f"✅ gte-Qwen2-7B-instruct 模型预加载成功！")
-                print(f"📊 嵌入维度: {self.model.get_sentence_embedding_dimension()}")
-                print(f"⏱️ 加载耗时: {load_time:.2f}秒")
-                print(f"💾 模型设备: {self.model.device}")
-                
-                self._is_loaded = True
-                self._last_used_time = time.time()
-                
-            except Exception as e:
-                print(f"❌ gte-Qwen2-7B-instruct 模型加载失败: {e}")
-                print("💡 尝试使用CPU模式...")
-                self._try_cpu_fallback()
-
-    def _try_cpu_fallback(self):
-        """CPU回退策略"""
-        self.device = torch.device('cpu')
-        self._force_memory_cleanup()
-        
-        try:
-            print("🔄 在CPU上重新加载模型...")
-            start_time = time.time()
-            
-            self.model = SentenceTransformer(
-                self.model_path,
-                device=self.device,
-                trust_remote_code=True
-            )
-            
-            self.model.max_seq_length = 128  # CPU上使用更短的序列
-            
-            load_time = time.time() - start_time
-            print(f"✅ CPU模式加载成功，耗时: {load_time:.2f}秒")
-            self._is_loaded = True
-            
-        except Exception as e:
-            print(f"❌ CPU模式也失败: {e}")
-            raise RuntimeError(f"无法加载 gte-Qwen2-7B-instruct 模型: {e}")
-
-    def _force_memory_cleanup(self):
-        """强制内存清理"""
-        import gc
-        
-        # 清理Python垃圾
-        gc.collect()
-        
-        # 清理CUDA内存
-        if torch.cuda.is_available():
-            try:
-                torch.cuda.empty_cache()
-                torch.cuda.synchronize()
-            except:
-                pass
+        return np.array(embs, dtype=np.float32)
 
     @lru_cache(maxsize=200)
     def _cached_embed_query(self, query: str) -> np.ndarray:
-        """缓存查询嵌入 - 针对大模型优化"""
-        self._ensure_model_loaded()
-        retrieval_instruct = "Given a scientific domain as query, retrieve relevant papers that closely related to the domain. Note that the query should be a description and related keywords of the research field. The exact match of tokens does not matter, but the semantic meaning is crucial."
-        prompt = f"Instruct: {retrieval_instruct}\nQuery: "
-        
-        with torch.no_grad():
-            return self.model.encode([query], prompt=prompt, show_progress_bar=False, batch_size=1)
+        return self._call_embeddings([query])
 
     def embed_query(self, queries: List[str]):
-        '''
-        嵌入查询 - 针对gte-Qwen2-7B-instruct优化
-        '''
-        try:
-            self._ensure_model_loaded()
-            
-            if len(queries) == 0:
-                return np.array([])
-                
-            retrieval_instruct = "Given a scientific domain as query, retrieve relevant papers that closely related to the domain. Note that the query should be a description and related keywords of the research field. The exact match of tokens does not matter, but the semantic meaning is crucial."
-            prompt = f"Instruct: {retrieval_instruct}\nQuery: "
-            
-            # 单个查询使用缓存
-            if len(queries) == 1:
-                return self._cached_embed_query(queries[0])
-            else:
-                # 大模型使用更小的批处理
-                batch_size = 1
-                all_embeddings = []
-                
-                for i in range(0, len(queries), batch_size):
-                    batch_queries = queries[i:i+batch_size]
-                    with torch.no_grad():
-                        batch_embeddings = self.model.encode(
-                            batch_queries, 
-                            prompt=prompt, 
-                            show_progress_bar=False,
-                            batch_size=1,
-                            convert_to_tensor=False,
-                            normalize_embeddings=True
-                        )
-                    all_embeddings.append(batch_embeddings)
-                    
-                    # 每个批次后都清理内存
-                    self._force_memory_cleanup()
-                
-                return np.vstack(all_embeddings)
-                
-        except Exception as e:
-            print(f"embed_query 错误: {e}")
-            self._force_memory_cleanup()
-            raise
-    
+        if len(queries) == 0:
+            return np.array([])
+        if len(queries) == 1:
+            return self._cached_embed_query(queries[0])
+        return self._call_embeddings(queries)
+
     def embed_query_papers(self, queries: List[Dict[str, str]]):
-        '''嵌入论文查询 - 大模型优化'''
-        try:
-            if len(queries) == 0:
-                return np.array([])
-                
-            self._ensure_model_loaded()
-            paper_strings = [format_embedding_paper_string(query) for query in queries]
-            
-            prompt = "Instruct: 为检索与该论文内容相似的论文生成向量表示。\nQuery: "
-            
-            # 单文档处理避免内存溢出
-            all_embeddings = []
-            for paper_str in paper_strings:
-                with torch.no_grad():
-                    embedding = self.model.encode(
-                        [paper_str], 
-                        prompt=prompt, 
-                        show_progress_bar=False,
-                        batch_size=1,
-                        convert_to_tensor=False,
-                        normalize_embeddings=True
-                    )
-                    all_embeddings.append(embedding[0])  # 取单个结果
-                self._force_memory_cleanup()
-            
-            return np.array(all_embeddings)
-            
-        except Exception as e:
-            print(f"embed_query_papers 错误: {e}")
-            self._force_memory_cleanup()
-            raise
+        if len(queries) == 0:
+            return np.array([])
+        texts = [format_embedding_paper_string(q) for q in queries]
+        return self._call_embeddings(texts)
 
     def embed_paper(self, documents: List[str]):
-        '''
-        嵌入论文 - 大模型内存安全版本
-        '''
-        try:
-            if len(documents) == 0:
-                return None
-            if len(documents) > 5000:  # 大模型处理能力有限
-                print(f"⚠️ 文档数量较多 ({len(documents)})，大模型处理可能需要较长时间")
-                
-            self._ensure_model_loaded()
-            
-            # 单文档处理确保内存安全
-            batch_size = 1
-            all_embeddings = []
-            
-            for i in range(0, len(documents), batch_size):
-                batch_docs = documents[i:i+batch_size]
-                with torch.no_grad():
-                    batch_embeddings = self.model.encode(
-                        batch_docs, 
-                        show_progress_bar=False,
-                        batch_size=1,
-                        convert_to_tensor=False,
-                        normalize_embeddings=True
-                    )
-                all_embeddings.append(batch_embeddings)
-                
-                # 每个文档后都清理内存
-                self._force_memory_cleanup()
-                
-                # 进度显示
-                if (i + 1) % 10 == 0:
-                    print(f"📄 已处理 {i+1}/{len(documents)} 个文档")
-            
-            result = np.vstack(all_embeddings)
-            print(f"✅ 文档嵌入完成，共处理 {len(documents)} 个文档")
-            return result
-            
-        except Exception as e:
-            print(f"embed_paper 错误: {e}")
-            self._force_memory_cleanup()
-            raise
-    
+        if len(documents) == 0:
+            return None
+        return self._call_embeddings(documents)
+
     def clear_model(self):
-        """清理模型"""
-        if self.model is not None:
-            try:
-                # 安全移动到CPU
-                if hasattr(self.model, 'to'):
-                    self.model.to('cpu')
-                self._force_memory_cleanup()
-                self._is_loaded = False
-                print("✅ 已清理模型内存")
-            except Exception as e:
-                print(f"清理模型时出错: {e}")
+        return None
 
     def get_model_info(self) -> Dict:
-        """获取模型信息"""
-        if self.model is None:
-            return {"status": "模型未初始化"}
-        
-        try:
-            device = str(self.model.device) if hasattr(self.model, 'device') else "unknown"
-            embedding_dim = self.model.get_sentence_embedding_dimension()
-            max_seq_length = getattr(self.model, 'max_seq_length', 'unknown')
-        except:
-            device = "unknown"
-            embedding_dim = "unknown"
-            max_seq_length = "unknown"
-        
-        # GPU内存信息
-        gpu_info = {}
-        if torch.cuda.is_available():
-            try:
-                gpu_info = {
-                    "gpu_memory_allocated": f"{torch.cuda.memory_allocated() / 1024**3:.2f} GB",
-                    "gpu_memory_cached": f"{torch.cuda.memory_reserved() / 1024**3:.2f} GB"
-                }
-            except:
-                pass
-        
         return {
-            "model_name": "gte-Qwen2-7B-instruct",
-            "model_path": self.model_path,
-            "device": device,
-            "embedding_dimension": embedding_dim,
-            "max_seq_length": max_seq_length,
-            "preloaded": self._is_loaded,
-            **gpu_info
+            "model_name": self.model_name,
+            "model_path": None,
+            "device": "api",
+            "embedding_dimension": self.embedding_dim,
+            "max_seq_length": None,
+            "preloaded": True
         }
 
-    def _cleanup_on_exit(self):
-        """程序退出时的清理"""
-        print("🧹 程序退出，清理模型...")
-        self._shutdown_requested = True
-        if self.model is not None:
-            try:
-                del self.model
-                self._force_memory_cleanup()
-                print("✅ 模型清理完成")
-            except Exception as e:
-                print(f"清理模型时出错: {e}")
+    def _force_memory_cleanup(self):
+        import gc
+        gc.collect()
+    
 
 
 class RetrievalEngine:
@@ -471,8 +99,8 @@ class RetrievalEngine:
         self.if_clear = if_clear
         self.lazy_init = lazy_init
         
-        # gte-Qwen2-7B-instruct的嵌入维度是3584
-        self.embedding_dim = 3584
+        # 使用 text-embedding-v4 的嵌入维度是1024
+        self.embedding_dim = 1024
         
         # 延迟加载
         self.index = None
@@ -558,7 +186,9 @@ class RetrievalEngine:
                 # 定期保存和清理
                 if processed_count % 20 == 0:  # 更频繁的保存
                     faiss.write_index(self.index, self.index_file)
-                    self.model._force_memory_cleanup()
+                    cleanup_fn = getattr(self.model, "_force_memory_cleanup", None)
+                    if callable(cleanup_fn):
+                        cleanup_fn()
                     print(f"💾 已保存检查点: {processed_count}/{total_docs}")
                     
             except Exception as e:
