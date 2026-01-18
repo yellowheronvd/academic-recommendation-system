@@ -1,0 +1,63 @@
+
+import json
+import os
+from dashscope import Generation
+import dashscope
+import re
+import torch
+import time
+
+dashscope.base_http_api_url = 'https://dashscope.aliyuncs.com/api/v1'
+
+
+def query_expand(query: str) -> str:
+    advanced_prompt = """
+    你是在线科研合作系统的学术映射引擎，请对用户的输入需求进行术语描述，可进行适当拓展。注意：
+
+    1. 描述原则：
+    - 识别输入中的非专业表述，转化为学术术语
+    - 保持描述的简洁性和准确性
+    - 保持描述的可理解性和可解释性
+
+    2. 扩展原则：
+    - 保持原始需求的核心语义（权重占比60%）
+    - 横向覆盖一两个相关学科领域
+    - 纵向延伸2个应用层级（如理论、技术、政策等）
+    - 避免过度拓展，聚焦查询问题本身
+
+    3. 双模输出要求：
+    [自然语言部分]
+    - 150字内连贯段落
+    - 直接陈述研究对象的机制与关联
+    - 禁用"该研究""本文"等元话语
+
+    [JSON部分]
+    - 生成"domain_related_keywords"字段
+    - 包含3-5个精确的领域术语
+    - 关键词需同时覆盖横向学科与纵向层级
+     排除泛化词汇（如"分析""影响"）
+    {{
+    "domain_related_keywords": ["关键词1", "关键词2", ...]
+    }}
+
+
+    请同时输出自然语言描述与标准JSON格式
+    输入：{query}
+    """
+
+    response = Generation.call(
+        api_key=os.getenv("DASHSCOPE_API_KEY"),
+        model="qwen-plus",
+        messages=[{'role': 'user', 'content': advanced_prompt.format(query=query)}],
+        result_format="message",
+
+    )
+    
+
+
+    # print(f"deepseek res: {res['message']['content']}")
+    return response.output.choices[0].message.content
+
+if __name__ == '__main__':
+    query = '宋朝士族政治对士人阶层的影响'
+    print(query_expand(query))
