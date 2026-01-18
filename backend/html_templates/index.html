@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>研究领域校内科学家检索</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            margin: 0;
+            padding: 0;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            background-color: #f1f1f1;
+        }
+        .container {
+            text-align: center;
+            background-color: white;
+            padding: 40px;
+            border-radius: 10px;
+            box-shadow: 0 4px 8px rgba(0, 0, 0, 0.1);
+        }
+        h1 {
+            margin-bottom: 20px;
+            font-size: 24px;
+        }
+        .search-group {
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            gap: 10px;
+            margin-bottom: 20px;
+            flex-wrap: wrap;
+        }
+        select, input[type="text"] {
+            padding: 10px;
+            font-size: 16px;
+            border: 1px solid #ccc;
+            border-radius: 4px;
+        }
+        input[type="text"] {
+            width: 100%;
+            max-width: 300px;
+        }
+        button {
+            padding: 10px 20px;
+            font-size: 16px;
+            background-color: #4CAF50;
+            color: white;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+        }
+        button:hover {
+            background-color: #45a049;
+        }
+        .lab-footer {
+            position: fixed;
+            bottom: 0;
+            left: 0;
+            width: 100%;
+            text-align: center;
+            padding: 20px 0;
+            background-color: rgba(255, 255, 255, 0.9);
+            box-shadow: 0 -2px 15px rgba(0, 0, 0, 0.08);
+            z-index: 1000;
+            border-top: 1px solid #eaeaea;
+        }
+        .stilab {
+            font-size: 16px;
+            color: #2c3e50;
+            margin-bottom: 6px;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+        }
+        .stilab span {
+            font-weight: bold;
+            color: #4a69bd;
+            margin-right: 5px;
+            font-family: 'Courier New', monospace;
+            font-size: 18px;
+            letter-spacing: 1px;
+        }
+        .stilab i {
+            margin-right: 8px;
+            color: #4a69bd;
+        }
+        .research-group {
+            font-size: 14px;
+            color: #7f8c8d;
+            font-style: italic;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>南京大学学者科研画像系统</h1>
+        <div class="search-group">
+            <select id="searchType">
+                <option value="field" selected>研究领域检索</option>
+                <option value="author">作者检索</option>
+            </select>
+            <input type="text" id="query" placeholder="请输入检索内容">
+        </div>
+        <button onclick="redirectToResults()">检索</button>
+    </div>
+    <div class="lab-footer">
+        <div class="stilab">
+            <i class="fas fa-flask"></i>
+            <span>STILab</span>出品
+        </div>
+        <div class="research-group">
+            （信息管理学院闵超课题组）
+        </div>
+    </div>
+
+    <script>
+        function redirectToResults() {
+            var query = document.getElementById('query').value.trim();
+            var type = document.getElementById('searchType').value;
+            if (!query) {
+                alert("请输入检索内容");
+                return;
+            }
+            window.location.href = `results?type=${type}&query=${encodeURIComponent(query)}`;
+        }
+    </script>
+</body>
+</html>

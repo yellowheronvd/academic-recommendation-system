@@ -1,0 +1,11 @@
+backend/*.idea/*
+*.pyc
+*.xlsx
+*.csv
+*.whl
+*.index
+*.pkl
+*.log
+backend/output/*
+test/*
+*.DS_Store

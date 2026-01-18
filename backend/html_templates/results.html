@@ -1,0 +1,399 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>搜索结果</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+            background-color: #f4f4f4;
+            margin: 0;
+            padding: 0;
+        }
+        h1 {
+            text-align: center;
+            color: #333;
+        }
+        #result {
+            width: 80%;
+            max-width: 1200px;
+            margin: 20px auto;
+            padding: 20px;
+            background-color: white;
+            border-radius: 8px;
+            box-shadow: 0 4px 8px rgba(0, 0, 0, 0.1);
+            padding-bottom:120px;
+        }
+        .search-query {
+            text-align: center;
+            font-size: 18px;
+            color: #666;
+            margin-bottom: 20px;
+        }
+        .author {
+            background-color: #f9f9f9;
+            padding: 10px;
+            border: 1px solid #ddd;
+            border-radius: 6px;
+            margin: 10px 0;
+            cursor: pointer;
+            transition: background-color 0.3s;
+        }
+        .author:hover {
+            background-color: #f1f1f1;
+        }
+        .paper-list {
+            margin-left: 20px;
+            max-height: 70vh;
+            overflow-y: auto;
+            margin-top: 10px;
+            display: none;
+        }
+        .paper-list table {
+            width: 100%;
+            border-collapse: collapse;
+            background-color: #f9f9f9;
+        }
+        .paper-list th, .paper-list td {
+            padding: 8px 12px;
+            border: 1px solid #ddd;
+            text-align: left;
+        }
+        .paper-list th {
+            background-color: #f1f1f1;
+            position: sticky;
+            top: 0;
+        }
+        .loading {
+            text-align: center;
+            font-size: 18px;
+            color: #888;
+            margin-top: 20px;
+        }        
+        .loading-spinner {
+            margin-top: 20px;
+            border: 4px solid #f3f3f3;
+            border-top: 4px solid #3498db;
+            border-radius: 50%;
+            width: 50px;
+            height: 50px;
+            animation: spin 2s linear infinite;
+        }
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+        .lab-footer {
+            position: fixed;
+            bottom: 0;
+            left: 0;
+            width: 100%;
+            text-align: center;
+            padding: 20px 0;
+            background-color: rgba(255, 255, 255, 0.9);
+            box-shadow: 0 -2px 15px rgba(0, 0, 0, 0.08);
+            z-index: 1000;
+            border-top: 1px solid #eaeaea;
+        }
+        .stilab {
+            font-size: 16px;
+            color: #2c3e50;
+            margin-bottom: 6px;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+        }
+        .stilab span {
+            font-weight: bold;
+            color: #4a69bd;
+            margin-right: 5px;
+            font-family: 'Courier New', monospace;
+            font-size: 18px;
+            letter-spacing: 1px;
+        }
+        .stilab i {
+            margin-right: 8px;
+            color: #4a69bd;
+        }
+        .research-group {
+            font-size: 14px;
+            color: #7f8c8d;
+            font-style: italic;
+        }
+    </style>
+</head>
+<body>
+    <div id="result">
+        <div class="loading">
+            <p>检索中...</p>
+            <div class="loading-spinner"></div>
+        </div>
+    </div>
+    <div class="lab-footer">
+        <div class="stilab">
+            <i class="fas fa-flask"></i>
+            <span>STILab</span>出品
+        </div>
+        <div class="research-group">
+            （信息管理学院闵超课题组）
+        </div>
+    </div>
+
+    <script>
+        document.addEventListener("DOMContentLoaded", function() {
+            const params = new URLSearchParams(window.location.search);
+            const query = params.get("query")?.trim();
+            const type = params.get("type")?.toLowerCase();
+
+            const resultContainer = document.getElementById('result');
+
+            if (!query || !type) {
+                resultContainer.innerText = '缺少查询参数';
+                return;
+            }
+
+            switch (type) {
+                case 'field':
+                    fetchFieldResults(query);
+                    break;
+                case 'author':
+                    fetchAuthorResults(query);
+                    break;
+                default:
+                    resultContainer.innerText = '不支持的检索类型';
+            }
+        });
+        async function fetchAuthorResults(query) {
+            const resultContainer = document.getElementById('result');
+            resultContainer.innerHTML = '正在加载作者候选列表...';
+        
+            try {
+                // 1. 请求候选作者列表
+                const res = await fetch(`/api/author_candidates?query=${encodeURIComponent(query)}`);
+                const authors = await res.json();  // 假设是 [{id, name, affiliation}, ...]
+                
+                if (authors.length === 0) {
+                    resultContainer.innerHTML = '未找到匹配的作者';
+                    return;
+                }
+        
+                // 2. 展示作者选择界面
+                const list = document.createElement('ul');
+                list.style.listStyle = 'none';
+        
+                authors.forEach(author => {
+                    const item = document.createElement('li');
+                    item.style.marginBottom = '10px';
+                    const button = document.createElement('button');
+                    button.textContent = `${author.id} (${author.author_affi}) 发文数量: ${author.pub_count}`;
+                    button.onclick = () => SearchAuthor(author.id);
+                    item.appendChild(button);
+                    list.appendChild(item);
+                });
+        
+                resultContainer.innerHTML = `<h3>请选择要检索的作者：</h3>`;
+                resultContainer.appendChild(list);
+        
+            } catch (err) {
+                console.error(err);
+                resultContainer.innerHTML = '获取作者候选失败';
+            }
+        }
+        
+        function SearchAuthor(authorId) {
+            const resultContainer = document.getElementById('result');
+            resultContainer.innerHTML = '正在检索作者的相近作者...';
+        
+            fetch(`/api/searchAuthor?author_id=${encodeURIComponent(authorId)}`)
+                .then(response => response.json())
+                .then(data => {
+                    if (data.error) {
+                        resultContainer.innerHTML = `错误: ${data.error}`;
+                    } else {
+                        renderAuthors(authorId, data);
+                    }
+                })
+                .catch(error => {
+                    console.error('Error:', error);
+                    resultContainer.innerHTML = '检索失败，请稍后再试。';
+                });
+        }
+
+        
+        function fetchFieldResults(query) {
+            document.getElementById('result').innerHTML = '检索中...';
+            const startTime = Date.now();
+            
+            fetch(`/api/filed_search?query=${encodeURIComponent(query)}`)
+            .then(response => response.json())
+            .then(data => {
+                const elapsedTime = Date.now() - startTime;
+                logRequest(query, startTime, elapsedTime);
+                if (data.error) {
+                    alert(data.error);
+                } else {
+                    renderAuthors(query, data);
+                }
+            })
+            .catch(error => {
+                console.error('Error:', error);
+            });
+        }
+
+        function logRequest(query, startTime, elapsedTime) {
+            const logData = `${query},${new Date(startTime).toISOString()},${elapsedTime}\n`;
+            fetch('/log', {
+                method: 'POST',
+                headers: { 'Content-Type': 'text/plain' },
+                body: logData
+            });
+        }
+
+        function renderAuthors(query, data) {
+            const resultDiv = document.getElementById('result');
+            resultDiv.innerHTML = ''; 
+        
+            const queryDiv = document.createElement('div');
+            queryDiv.classList.add('search-query');
+            queryDiv.textContent = `检索词: ${query}`;
+            resultDiv.appendChild(queryDiv);
+        
+            data.forEach(domainData => {
+                
+                const llmQueryDiv = document.createElement('div');
+                llmQueryDiv.style.marginTop = '10px';
+                llmQueryDiv.textContent = `LLM解释查询: ${domainData.LLM_explained_query}`
+        
+                resultDiv.appendChild(llmQueryDiv);
+        
+                domainData.top_authors.forEach((author, authorIndex) => {
+                    const authorDiv = document.createElement('div');
+                    authorDiv.classList.add('author');
+                    authorDiv.textContent = `▶ ${authorIndex + 1} 姓名和学工号：${author.name}； 单位: ${author.author_info?.作者单位 || "未知"}；相似度分数：${author.score.toFixed(3)}；发表相关论文数 / 总数：${author.papers.length}/${author.author_info?.发文总数 || "未知"}`;
+        
+                    const paperList = document.createElement('div');
+                    paperList.classList.add('paper-list');
+        
+                    // 创建用于显示指定文本的 div
+                    const authorInfoDiv = document.createElement('div');
+                    authorInfoDiv.style.padding = "10px";
+                    authorInfoDiv.style.backgroundColor = "#eef";
+                    authorInfoDiv.style.border = "1px solid #ccd";
+                    authorInfoDiv.style.marginBottom = "10px";
+                    authorInfoDiv.style.whiteSpace = "pre-line";
+                    authorInfoDiv.textContent = ``; // 这里可以替换成你的指定文本
+        
+                    paperList.appendChild(authorInfoDiv); // 添加文本框
+        
+                    const table = document.createElement('table');
+                    const header = document.createElement('thead');
+                    const headerRow = document.createElement('tr');
+        
+                    const headers = ['论文标题', '出版年份', '所属学科', '发表期刊', '相似度分数'];
+                    headers.forEach(text => {
+                        const th = document.createElement('th');
+                        th.textContent = text;
+                        headerRow.appendChild(th);
+                    });
+                    header.appendChild(headerRow);
+                    table.appendChild(header);
+        
+                    const tbody = document.createElement('tbody');
+                    author.papers.forEach((paper, index) => {  
+                        const row = document.createElement('tr');
+                        row.innerHTML = `
+                            <td>${paper.title}</td>
+                            <td>${paper.pub_year}</td>
+                            <td>${paper.paper_subject}</td>
+                            <td>${paper.paper_journal_conference_name}</td>
+                            <td>${paper.score.toFixed(3)}</td>
+                        `;
+                        tbody.appendChild(row);
+                    });
+                    table.appendChild(tbody);
+        
+                    paperList.appendChild(table);
+                    authorDiv.addEventListener('click', () => {
+                        paperList.style.display = paperList.style.display === 'block' ? 'none' : 'block';
+                        
+                        // 如果作者信息尚未加载，则发送请求
+                        const inputData = {
+                            query: domainData.LLM_explained_query,  
+                            paper_list: author.papers, 
+                            rank: authorIndex,
+                            user_call: true  
+                        };
+                
+                        if (!authorInfoDiv.querySelector('.author-info')) {
+                            renderAuthorExplain(inputData, authorInfoDiv);
+                        }
+                    });
+        
+                    resultDiv.appendChild(authorDiv);
+                    resultDiv.appendChild(paperList);
+
+                    // **自动请求前 10 名作者的 LLM 解释**
+                    if (authorIndex < 10) {
+                        const inputData = {
+                            query: domainData.LLM_explained_query,  
+                            paper_list: author.papers, 
+                            rank: authorIndex,
+                            user_call: false  
+                        };
+                        if (!authorInfoDiv.querySelector('.author-info')) {
+                            renderAuthorExplain(inputData, authorInfoDiv);
+                        }
+                    }
+
+                });
+            });
+        }
+    // 在authorDiv中显示额外的作者信息
+    function renderAuthorExplain(data, authorDiv, retryCount = 3) {
+        const infoDiv = document.createElement('div');
+        infoDiv.classList.add('author-info'); // 添加样式类
+    
+        // 设置加载状态为等待中
+        infoDiv.textContent = 'DeepSeek 概括作者研究方向，加载中...';
+        authorDiv.appendChild(infoDiv);  // 将其附加到authorDiv中
+    
+        function fetchData(attemptsLeft) {
+            fetchLLMExpainData(data.query, data.paper_list, data.rank, data.user_call)
+                .then(response => response.json())
+                .then(result => {
+                    if (result.details) {
+                        infoDiv.textContent = `DeepSeek 概括作者研究方向：${result.details}`;
+                    } else {
+                        infoDiv.textContent = '未获取到作者的研究方向';
+                    }
+                })
+                .catch(error => {
+                    console.error(`请求失败 (${retryCount - attemptsLeft + 1}):`, error);
+                    if (attemptsLeft > 1) {
+                        setTimeout(() => fetchData(attemptsLeft - 1), 2000); // 2秒后重试
+                    } else {
+                        infoDiv.textContent = '加载失败，请稍后再试';
+                    }
+                });
+        }
+    
+        fetchData(retryCount);
+    }
+    
+    function fetchLLMExpainData(query, paper_list, rank, user_call) {
+            return fetch('/explainAuthor', {
+                method: 'POST', // 使用 POST 请求
+                headers: {
+                    'Content-Type': 'application/json', // 请求体的类型
+                },
+                body: JSON.stringify({ query: query, paper_list: paper_list, rank: rank, user_call: user_call }) // 将作者名称作为 JSON 请求体
+            });
+        }
+        
+    </script>
+</body>
+</html>
