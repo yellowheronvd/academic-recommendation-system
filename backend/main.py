@@ -1,10 +1,11 @@
 from typing import Annotated, TypedDict, List, Optional, Literal
-from langgraph.graph import add_messages
+from langchain_core.messages import add_messages, HumanMessage, SystemMessage
 import operator
-
+from langchain.chat_models import init_chat_model
+import os
 class AgentState(TypedDict):
-    """定义智能体工作流的状态[citation:6][citation:10]。"""
-    # 消息历史：存储用户和系统的对话，用于短期记忆和多轮对话[citation:7]
+    """定义智能体工作流的状态。"""
+    # 消息历史：存储用户和系统的对话，用于短期记忆和多轮对话
     messages: Annotated[list, add_messages]
     # 用户原始输入
     user_query: str
@@ -18,15 +19,21 @@ class AgentState(TypedDict):
     reranked_professors: List[dict]
     # 当前对话轮次或步骤
     current_step: str
-    # 标记是否需要重新检索 (例如用户说“换一个方向”)
+    # 标记是否需要重新检索 (例如用户说"换一个方向")
     need_reretrieve: bool
 
 from langgraph.graph import StateGraph, END
 from typing import Dict
-
+llm = init_chat_model(
+    "qwen-plus",
+    model_provider="openai",
+    base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
+    api_key= os.getenv("DASHSCOPE_API_KEY"),
+    temperature=0.0
+)
 def route_node(state: AgentState) -> Dict:
     """
-    路由节点：分析用户查询，决定下一步是领域检索、姓名检索还是需要澄清。
+    路由节点：使用大模型分析用户查询，决定下一步是领域检索、姓名检索还是需要澄清。
     
     返回示例：
     {
@@ -34,46 +41,59 @@ def route_node(state: AgentState) -> Dict:
         "current_step": "routed_to_field"
     }
     """
-    # TODO: 实现基于LLM或规则的路由逻辑
-    # 1. 提取 state['messages'] 中的最新用户输入
-    # 2. 判断意图：包含明确姓名 -> 'name_search'；包含领域关键词 -> 'field_search'；模糊 -> 'need_clarification'
+    # 提取 state['messages'] 中的最新用户输入
+    last_message = state['messages'][-1].content if state['messages'] else state.get('user_query', "")
     
-    # 示例逻辑（需替换为实际实现）：
-    last_message = state['messages'][-1].content if state['messages'] else ""
-    if "教授" in last_message or "老师" in last_message:
-        decision = "name_search"
-    elif "方向" in last_message or "领域" in last_message:
-        decision = "field_search"
-    else:
-        decision = "need_clarification"
+    # 构建提示词，让大模型判断意图
+    system_prompt = SystemMessage(content="""
+你是一个专业的意图分析助手，负责分析用户寻找教授的需求。请分析用户输入的意图，并按以下规则分类：
+
+1. 如果用户明确提到了具体的教授姓名（如"张三教授"、"李老师"、"某某"等），分类为 "name_search"
+2. 如果用户描述了具体的研究方向或领域（如"机器学习"、"生物信息学"、"计算机视觉"等），分类为 "field_search"  
+3. 如果用户表达模糊、不具体,或者使用了宽泛的、已成为公共话语的概念性词汇，容易导致学科偏差，需要进一步澄清，分类为 "need_clarification"
+
+可选行动：
+- need_clarification:需要追问澄清问题
+- field_search:进行领域检索
+- name_search:进行姓名检索
+
+只返回行动名称，不要解释。
+""")
     
+    human_prompt = HumanMessage(content=f"用户输入: {last_message}")
+    
+    # 调用大模型进行意图分析
+    response = llm.invoke([system_prompt, human_prompt])
+    decision = response.content.strip().lower()
+        
     return {
         "route_decision": decision,
         "current_step": f"routed_to_{decision}",
-        "clarification_question": "请问您想寻找什么研究方向的老师？" if decision == "need_clarification" else None
     }
 
 def clarification_node(state: AgentState) -> Dict:
     """
     追问澄清节点：当用户查询模糊时，生成澄清问题。
-    在实际系统中，这里可以调用LLM生成更智能、更具体的问题。
+    调用LLM生成更智能、更具体的问题。
     
     返回示例：
     {
-        "clarification_question": "您指的‘人工智能’是侧重于机器学习、计算机视觉还是自然语言处理？",
+        "clarification_question": "您指的'人工智能'是侧重于机器学习、计算机视觉还是自然语言处理？",
         "current_step": "awaiting_clarification"
     }
     """
-    # TODO: 基于路由节点的决策或分析查询历史，生成定制化的澄清问题
-    # 可以调用LLM分析模糊点
-    
-    question = state.get('clarification_question', '请提供更详细的信息，例如具体研究方向或老师姓名。')
-    
-    # 在实际实现中，这里应该向 messages 添加一个系统的澄清消息
-    # 但为简化流程，我们仅更新状态，对话响应在后续统一处理
+    last_message = state['messages'][-1].content if state['messages'] else state.get('user_query', "")
+    # 生成澄清问题
+    clarification_system = SystemMessage(content="""
+你是一个专业的学术咨询助手。用户提出了一个比较模糊需求，需要查找的词汇可能有学科偏差，你需要生成一个具体的问题来帮助用户明确他们的需求。
+请根据用户的原始输入，生成一个清晰的澄清问题，引导用户提供具体的研究方向或教授姓名。
+""")
+    clarification_human = HumanMessage(content=f"用户输入: {last_message}")
+    clarification_response = llm.invoke([clarification_system, clarification_human])
+    clarification_question = clarification_response.content.strip()
     
     return {
-        "clarification_question": question,
+        "clarification_question": clarification_question,
         "current_step": "awaiting_clarification"
     }
 
@@ -92,7 +112,7 @@ def field_search_node(state: AgentState) -> Dict:
     """
     # TODO: 实现领域检索逻辑
     # 1. 从 state 中提取查询关键词（可能来自原始查询或澄清后的回答）
-    # 2. 查询向量数据库（如FAISS[citation:2]）或倒排索引
+    # 2. 查询向量数据库（如FAISS）或倒排索引
     # 3. 返回相关教师列表，附上相关性分数、代表作等
     
     # 模拟返回数据
@@ -120,7 +140,7 @@ def name_search_node(state: AgentState) -> Dict:
     }
     """
     # TODO: 实现姓名检索逻辑
-    # 1. 从查询中提取姓名（可能包含“教授”、“老师”等后缀）
+    # 1. 从查询中提取姓名（可能包含"教授"、"老师"等后缀）
     # 2. 在教师数据库中进行匹配
     # 3. 如果存在同名，利用上下文（如提到的领域）进行消歧
     
@@ -178,7 +198,7 @@ def generate_response_node(state: AgentState) -> Dict:
         "current_step": "response_generated"
     }
     """
-    # TODO: 集成LLM生成自然、友好的回复[citation:1][citation:5]
+    # TODO: 集成LLM生成自然、友好的回复
     # 1. 准备提示词，包含：用户查询、检索到的教师信息、对话历史
     # 2. 调用LLM生成格式化的推荐理由
     # 3. 将回复添加到 messages 中
@@ -197,12 +217,12 @@ def generate_response_node(state: AgentState) -> Dict:
         # 实际应用中，'messages' 字段会通过 Annotated 的 reducer 自动更新
     }
 
-def should_continue(state: AgentState) -> Literal["clarification_node", "field_search_node", "name_search_node", "rerank_node", "generate_response", "__end__"]:
+def should_continue(state: AgentState) -> Literal["clarification_node", "field_search_node", "name_search_node", "rerank_node", "generate_response_node", END]:
     """
     主路由决策函数：根据当前状态决定下一个节点。
     这个函数实现了你流程图中的复杂分支逻辑。
     """
-    # 情况1：如果需要重新检索（例如用户说“换一个方向”），则回到路由节点
+    # 情况1：如果需要重新检索（例如用户说"换一个方向"），则回到路由节点
     if state.get('need_reretrieve'):
         return "route_node"
     
@@ -263,7 +283,7 @@ def after_response_decision(state: AgentState) -> str:
         return "clarification_node"
     return END
 
-# 创建状态图实例[citation:10]
+# 创建状态图实例
 workflow = StateGraph(AgentState)
 
 # 添加所有节点
@@ -278,7 +298,7 @@ workflow.add_node("reretrieve_node", reretrieve_node)
 # 设置入口点：所有对话都从路由开始
 workflow.set_entry_point("route_node")
 
-# 添加条件边：这是实现动态工作流分支的关键[citation:2][citation:10]
+# 添加条件边：这是实现动态工作流分支的关键
 workflow.add_conditional_edges(
     "route_node",
     should_continue,
@@ -286,7 +306,7 @@ workflow.add_conditional_edges(
         "clarification_node": "clarification_node",
         "field_search_node": "field_search_node", 
         "name_search_node": "name_search_node",
-        "__end__": END
+        END: END
     }
 )
 
@@ -306,7 +326,7 @@ workflow.add_conditional_edges(
     {
         "reretrieve_node": "reretrieve_node",
         "clarification_node": "clarification_node",
-        "__end__": END
+        END: END
     }
 )
 
@@ -314,3 +334,21 @@ workflow.add_conditional_edges(
 workflow.add_edge("reretrieve_node", "route_node")
 # 编译工作流
 app = workflow.compile()
+
+# 示例使用
+if __name__ == "__main__":
+    # 初始化状态
+    initial_state = {
+        "messages": [{"role": "human", "content": "我想找一个做机器学习的教授"}],
+        "user_query": "我想找一个做机器学习的教授",
+        "route_decision": None,
+        "clarification_question": None,
+        "retrieved_professors": [],
+        "reranked_professors": [],
+        "current_step": "start",
+        "need_reretrieve": False
+    }
+    
+    # 运行工作流
+    result = app.invoke(initial_state)
+    print("最终结果:", result)
