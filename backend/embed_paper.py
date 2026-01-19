@@ -1,5 +1,4 @@
 import torch
-import faiss
 import numpy as np
 import dashscope
 from sentence_transformers import SentenceTransformer
@@ -13,6 +12,8 @@ import pandas as pd
 from functools import lru_cache
 import threading
 import atexit
+from pymilvus import Collection, FieldSchema, CollectionSchema, DataType, connections, utility
+import json
 
 from preprocess.dataloader import load_paper_data
 from utils.gpu_utils import wait_until_gpu_free, select_device, clear_gpu_memory
@@ -89,57 +90,69 @@ class PaperEmbedding:
     def _force_memory_cleanup(self):
         import gc
         gc.collect()
-    
 
 
 class RetrievalEngine:
-    def __init__(self, index_file: str = 'faiss_index.index', embedder_obj: PaperEmbedding = None, metadata: List[str] = None, if_clear: bool = True, lazy_init: bool = True):
+    def __init__(self, collection_name: str = 'paper_embeddings', embedder_obj: PaperEmbedding = None, if_clear: bool = True, milvus_host: str = 'localhost', milvus_port: str = '19530'):
         self.model = embedder_obj
-        self.index_file = index_file
+        self.collection_name = collection_name
         self.if_clear = if_clear
-        self.lazy_init = lazy_init
+        self.milvus_host = milvus_host
+        self.milvus_port = milvus_port
         
         # 使用 text-embedding-v4 的嵌入维度是1024
         self.embedding_dim = 1024
         
-        # 延迟加载
-        self.index = None
-        self.metadata = metadata or []
+        # 连接Milvus
+        self.connect_to_milvus()
         
-        if not lazy_init:
-            self._load_index()
+        # 初始化集合
+        self.collection = None
+        self.init_collection()
 
-    def _load_index(self):
-        """加载索引"""
-        if self.index is not None:
-            return
-            
-        if os.path.exists(self.index_file):
-            print("📂 加载FAISS索引...")
-            try:
-                self.index = faiss.read_index(self.index_file)
-                actual_dim = self.index.d
-                
-                # 检查维度匹配
-                if actual_dim != self.embedding_dim:
-                    print(f"⚠️ 索引维度({actual_dim})与模型维度({self.embedding_dim})不匹配")
-                    self.embedding_dim = actual_dim  # 适应现有索引
-                
-                print(f"✅ FAISS索引加载完成，维度: {self.embedding_dim}, 文档数: {self.index.ntotal}")
-            except Exception as e:
-                print(f"❌ 加载索引失败: {e}")
-                self._create_empty_index()
+    def connect_to_milvus(self):
+        """连接到Milvus数据库"""
+        try:
+            connections.connect(host=self.milvus_host, port=self.milvus_port)
+            print(f"✅ 连接到Milvus服务器: {self.milvus_host}:{self.milvus_port}")
+        except Exception as e:
+            print(f"❌ 连接Milvus失败: {e}")
+            raise
+
+    def init_collection(self):
+        """初始化Milvus集合"""
+        # 检查集合是否存在
+        if utility.has_collection(self.collection_name):
+            print(f"📂 加载现有集合: {self.collection_name}")
+            self.collection = Collection(self.collection_name)
         else:
-            self._create_empty_index()
+            print(f"🆕 创建新集合: {self.collection_name}")
+            # 定义集合模式
+            fields = [
+                FieldSchema(name="id", dtype=DataType.INT64, is_primary=True, auto_id=True),
+                FieldSchema(name="embedding", dtype=DataType.FLOAT_VECTOR, dim=self.embedding_dim),
+                FieldSchema(name="doc_id", dtype=DataType.VARCHAR, max_length=65535),
+                FieldSchema(name="title", dtype=DataType.VARCHAR, max_length=65535),
+                FieldSchema(name="author", dtype=DataType.VARCHAR, max_length=65535)
+            ]
+            
+            schema = CollectionSchema(fields, description="论文嵌入集合")
+            
+            # 创建集合
+            self.collection = Collection(self.collection_name, schema)
+            
+            # 创建索引
+            index_params = {
+                "index_type": "IVF_FLAT",
+                "metric_type": "COSINE",
+                "params": {"nlist": 1024}
+            }
+            self.collection.create_index(field_name="embedding", index_params=index_params)
+            print("✅ Milvus索引创建完成")
 
-    def _create_empty_index(self):
-        """创建空索引"""
-        self.index = faiss.IndexFlatIP(self.embedding_dim)
-        print(f"🆕 创建新索引，维度: {self.embedding_dim}")
-
-    def build_index(self, documents: Dict[str, str], batch_size: int = 1):
-        """构建索引 - 针对大模型优化"""
-        print("🔨 开始构建索引...")
+    def build_index(self, documents: Dict[str, str], batch_size: int = 10):
+        """构建索引 - 使用Milvus"""
+        print("🔨 开始构建Milvus索引...")
         documents_list = list(documents.items())
         total_docs = len(documents_list)
         
@@ -147,22 +160,28 @@ class RetrievalEngine:
             print("❌ 没有文档可处理")
             return
         
-        # 确保索引存在
-        if self.index is None:
-            self._create_empty_index()
-        
         print(f"📊 总文档数: {total_docs}")
         print(f"🎯 使用批处理大小: {batch_size}")
         
-        progress_bar = tqdm(total=total_docs, desc="构建索引")
+        # 确保集合已加载
+        self.collection.load()
+        
+        progress_bar = tqdm(total=total_docs, desc="构建Milvus索引")
         processed_count = 0
         
         for i in range(0, total_docs, batch_size):
             batch_docs = documents_list[i:i+batch_size]
             
             try:
+                # 提取文档ID和文本
+                doc_ids = []
+                batch_texts = []
+                
+                for doc_id, doc_text in batch_docs:
+                    doc_ids.append(doc_id)
+                    batch_texts.append(doc_text)
+                
                 # 嵌入文档
-                batch_texts = [doc for _, doc in batch_docs]
                 batch_embeddings = self.model.embed_paper(batch_texts)
                 
                 if batch_embeddings is not None:
@@ -176,16 +195,40 @@ class RetrievalEngine:
                             padded[:, :batch_embeddings.shape[1]] = batch_embeddings
                             batch_embeddings = padded
                     
-                    # 添加到索引
-                    self.index.add(batch_embeddings.astype('float32'))
-                    self.metadata.extend([name for name, _ in batch_docs])
+                    # 分解doc_id获取作者和标题信息
+                    authors = []
+                    titles = []
+                    
+                    for doc_id in doc_ids:
+                        parts = doc_id.split('@@@')
+                        if len(parts) >= 3:
+                            first_author = parts[0]
+                            last_author = parts[1]
+                            title = parts[2]
+                            author_info = f"{first_author}, {last_author}"
+                        else:
+                            author_info = "Unknown Author"
+                            title = doc_id
+                        authors.append(author_info)
+                        titles.append(title)
+                    
+                    # 准备插入数据
+                    entities = [
+                        batch_embeddings.astype('float32').tolist(),  # embeddings
+                        doc_ids,  # doc_id
+                        titles,   # title
+                        authors   # author
+                    ]
+                    
+                    # 插入到Milvus
+                    insert_result = self.collection.insert(entities)
                     
                     processed_count += len(batch_docs)
                     progress_bar.update(len(batch_docs))
                 
-                # 定期保存和清理
-                if processed_count % 20 == 0:  # 更频繁的保存
-                    faiss.write_index(self.index, self.index_file)
+                # 定期刷新和清理
+                if processed_count % 1000 == 0:
+                    self.collection.flush()
                     cleanup_fn = getattr(self.model, "_force_memory_cleanup", None)
                     if callable(cleanup_fn):
                         cleanup_fn()
@@ -193,26 +236,33 @@ class RetrievalEngine:
                     
             except Exception as e:
                 print(f"❌ 处理批次 {i} 失败: {e}")
+                traceback.print_exc()
                 continue
         
         progress_bar.close()
         
-        # 最终保存
-        faiss.write_index(self.index, self.index_file)
-        print(f"✅ 索引构建完成，共处理 {processed_count} 个文档")
+        # 刷新并创建索引
+        self.collection.flush()
+        print(f"✅ Milvus索引构建完成，共处理 {processed_count} 个文档")
+        
+        # 重新创建索引以优化性能
+        if not self.collection.has_index():
+            index_params = {
+                "index_type": "IVF_FLAT",
+                "metric_type": "COSINE",
+                "params": {"nlist": 1024}
+            }
+            self.collection.create_index(field_name="embedding", index_params=index_params)
+        
+        # 加载集合用于搜索
+        self.collection.load()
         
         if self.if_clear:
             self._clear()
 
     def search(self, query: str, top_k=50, sim_lower_bound=0.4) -> List[Tuple[str, float]]:
-        """搜索文档"""
+        """使用Milvus进行最近邻搜索"""
         try:
-            self._load_index()
-            
-            if self.index.ntotal == 0:
-                print("❌ 索引为空")
-                return []
-            
             print(f"🔍 搜索查询: {query[:50]}...")
             
             # 获取查询嵌入
@@ -230,54 +280,56 @@ class RetrievalEngine:
                     padded[:, :query_embedding.shape[1]] = query_embedding
                     query_embedding = padded
             
-            # 搜索
-            search_k = min(top_k * 2, self.index.ntotal)
-            similarities, indices = self.index.search(query_embedding.astype('float32'), search_k)
+            # 搜索参数
+            search_params = {
+                "metric_type": "COSINE",
+                "params": {"nprobe": 10}
+            }
+            
+            # 在Milvus中执行搜索
+            results = self.collection.search(
+                data=query_embedding.astype('float32').tolist(),
+                anns_field="embedding",
+                param=search_params,
+                limit=top_k * 2,  # 搜索更多结果以便过滤
+                expr=None,
+                output_fields=["doc_id", "title", "author"]
+            )
             
             # 处理结果
-            results = []
-            for i in range(len(indices[0])):
-                idx = indices[0][i]
-                sim = similarities[0][i]
-                
-                if (sim >= sim_lower_bound and 
-                    idx < len(self.metadata) and 
-                    idx >= 0):
-                    results.append((self.metadata[idx], float(sim)))
-            
-            # 如果没有结果，降低阈值
-            if len(results) == 0 and sim_lower_bound > 0:
-                print(f"⚠️ 未找到相似度 >= {sim_lower_bound} 的结果，降低阈值...")
-                for i in range(min(10, len(indices[0]))):  # 只取前10个
-                    idx = indices[0][i]
-                    sim = similarities[0][i]
-                    if idx < len(self.metadata) and idx >= 0:
-                        results.append((self.metadata[idx], float(sim)))
+            processed_results = []
+            for hits in results:
+                for hit in hits:
+                    doc_id = hit.entity.get('doc_id')
+                    title = hit.entity.get('title')
+                    author = hit.entity.get('author')
+                    distance = hit.distance
+                    
+                    # 计算相似度（从距离转换）
+                    similarity = 1 - distance  # 对于COSINE距离，相似度 = 1 - 距离
+                    
+                    if similarity >= sim_lower_bound:
+                        processed_results.append((doc_id, similarity))
             
             # 排序并限制数量
-            results = sorted(results, key=lambda x: x[1], reverse=True)[:top_k]
+            processed_results = sorted(processed_results, key=lambda x: x[1], reverse=True)[:top_k]
             
-            print(f"✅ 搜索完成，返回 {len(results)} 个结果")
+            print(f"✅ 搜索完成，返回 {len(processed_results)} 个结果")
             
             if self.if_clear:
                 self._clear()
                 
-            return results
+            return processed_results
             
         except Exception as e:
             print(f"❌ search 错误: {e}")
+            traceback.print_exc()
             self._clear()
             return []
 
     def search_by_paper(self, papers: List[Dict[str, str]], top_k=50, sim_lower_bound=0.3) -> List[Tuple[str, float]]:
-        """搜索相似论文"""
+        """通过论文搜索相似论文 - 使用Milvus"""
         try:
-            self._load_index()
-            
-            if self.index.ntotal == 0:
-                print("❌ 索引为空")
-                return []
-            
             print(f"🔍 搜索 {len(papers)} 篇论文的相似论文...")
             
             # 获取查询嵌入
@@ -286,49 +338,58 @@ class RetrievalEngine:
                 print("❌ 查询嵌入为空")
                 return []
             
-            # 处理每个查询
-            all_results = {}
-            search_k = min(top_k * 2, self.index.ntotal)
+            # 调整维度
+            if query_embeddings.shape[1] != self.embedding_dim:
+                print(f"🔄 调整查询维度: {query_embeddings.shape[1]} -> {self.embedding_dim}")
+                if query_embeddings.shape[1] > self.embedding_dim:
+                    query_embeddings = query_embeddings[:, :self.embedding_dim]
+                else:
+                    padded = np.zeros((len(query_embeddings), self.embedding_dim))
+                    padded[:, :query_embeddings.shape[1]] = query_embeddings
+                    query_embeddings = padded
             
-            for query_idx, query_embedding in enumerate(query_embeddings):
-                # 调整维度
-                if query_embedding.shape[0] != self.embedding_dim:
-                    if query_embedding.shape[0] > self.embedding_dim:
-                        query_embedding = query_embedding[:self.embedding_dim]
-                    else:
-                        padded = np.zeros(self.embedding_dim)
-                        padded[:query_embedding.shape[0]] = query_embedding
-                        query_embedding = padded
-                
-                try:
-                    similarities, indices = self.index.search(
-                        query_embedding.reshape(1, -1).astype('float32'), search_k
-                    )
+            # 搜索参数
+            search_params = {
+                "metric_type": "COSINE",
+                "params": {"nprobe": 10}
+            }
+            
+            # 在Milvus中执行搜索
+            results = self.collection.search(
+                data=query_embeddings.astype('float32').tolist(),
+                anns_field="embedding",
+                param=search_params,
+                limit=top_k * 2,
+                expr=None,
+                output_fields=["doc_id", "title", "author"]
+            )
+            
+            # 聚合结果
+            all_results = {}
+            for query_idx, hits in enumerate(results):
+                for hit in hits:
+                    doc_id = hit.entity.get('doc_id')
+                    distance = hit.distance
                     
-                    # 聚合结果
-                    for idx, sim in zip(indices[0], similarities[0]):
-                        if (sim >= sim_lower_bound and 
-                            idx < len(self.metadata) and 
-                            idx >= 0):
-                            doc_id = self.metadata[idx]
-                            if doc_id not in all_results or sim > all_results[doc_id]:
-                                all_results[doc_id] = sim
-                                
-                except Exception as e:
-                    print(f"❌ 处理查询 {query_idx} 时出错: {e}")
-                    continue
+                    # 计算相似度
+                    similarity = 1 - distance
+                    
+                    if similarity >= sim_lower_bound:
+                        if doc_id not in all_results or similarity > all_results[doc_id]:
+                            all_results[doc_id] = similarity
             
             # 排序返回
-            results = sorted(all_results.items(), key=lambda x: x[1], reverse=True)[:top_k]
-            print(f"✅ 论文搜索完成，返回 {len(results)} 个结果")
+            final_results = sorted(all_results.items(), key=lambda x: x[1], reverse=True)[:top_k]
+            print(f"✅ 论文搜索完成，返回 {len(final_results)} 个结果")
             
             if self.if_clear:
                 self._clear()
                 
-            return results
+            return final_results
             
         except Exception as e:
             print(f"❌ search_by_paper 错误: {e}")
+            traceback.print_exc()
             self._clear()
             return []
 
@@ -395,13 +456,13 @@ def format_embedding_paper_string(paper_data: Dict[str, str]) -> str:
     return " ".join(parts) if parts else "无内容"
 
 
-def main_embed_paper(output_file='paper_embeddings.index'):
-    """主函数 - 针对gte-Qwen2-7B-instruct优化"""
+def main_embed_paper(collection_name='paper_embeddings'):
+    """主函数 - 使用Milvus进行论文嵌入"""
     print("=" * 60)
-    print("🎯 gte-Qwen2-7B-instruct 论文嵌入系统")
+    print("🎯 Milvus论文嵌入系统")
     print("=" * 60)
     
-    # 使用gte-Qwen2-7B-instruct模型
+    # 使用dashscope嵌入模型
     embedder = PaperEmbedding(use_gpu=True)
     
     # 显示模型信息
@@ -415,10 +476,9 @@ def main_embed_paper(output_file='paper_embeddings.index'):
     
     # 初始化检索引擎
     engine = RetrievalEngine(
-        os.path.join('embedded_data', output_file),
+        collection_name=collection_name,
         embedder_obj=embedder,
-        if_clear=True,
-        lazy_init=True
+        if_clear=True
     )
     
     # 加载数据
@@ -428,12 +488,12 @@ def main_embed_paper(output_file='paper_embeddings.index'):
     print(f"\n📂 加载论文数据: {data_file}")
     paper_data_map, author_paper_map, author_data_map = load_paper_data(data_file)
     
-    print(f"📊 开始构建索引，文档数量: {len(paper_data_map)}")
+    print(f"📊 开始构建Milvus索引，文档数量: {len(paper_data_map)}")
     
-    # 构建索引 - 使用单文档处理确保内存安全
+    # 构建索引
     engine.build_index(
         {k: format_embedding_paper_string(v) for k, v in paper_data_map.items()},
-        batch_size=1
+        batch_size=100
     )
     
     # 保存支持数据
@@ -442,14 +502,13 @@ def main_embed_paper(output_file='paper_embeddings.index'):
         pickle.dump({
             'paper_data_map': paper_data_map,
             'author_paper_map': author_paper_map,
-            'embedding_metadata': engine.metadata,
             'author_data_map': author_data_map
         }, f)
     
     print("\n" + "=" * 60)
-    print("✅ gte-Qwen2-7B-instruct 论文嵌入系统完成！")
+    print("✅ Milvus论文嵌入系统完成！")
     print("=" * 60)
 
 
 if __name__ == "__main__":
-    main_embed_paper('paper_embeddings.index')
+    main_embed_paper('paper_embeddings')
