@@ -12,7 +12,10 @@ import json
 
 from embed_paper import RetrievalEngine, PaperEmbedding
 from preprocess.dataloader import load_paper_data
-from ollama_manage import llm_explain, ollamaManager, query_expand
+from ollama_manage import ollamaManager, query_expand ,llm_explain
+
+from logger_config import get_logger
+logger = get_logger(__name__)
 
 class AuthorQuery:
     def __init__(self, index_file: str = 'embedded_data/paper_embeddings.index', support_data_file: str = 'embedded_data/embedding_support_data.pkl', use_llm_expand: bool = True):
@@ -242,11 +245,13 @@ class AuthorQuery:
 
         return [tmp_domain_result]
         
+
+        
 if __name__ == "__main__":
     kw_list = [
-         '计算机视觉',
-         '科学家流动', 
-         '宋朝历史',
+    '计算机视觉',
+    #     '科学家流动', 
+    #     '宋朝历史',
     #     '第二语言习得',
     #     '高能物理',
     #     '量子计算',
@@ -263,10 +268,12 @@ if __name__ == "__main__":
     #     '社交网络分析中的信息传播模型',
     #     '刑法中网络犯罪的认定与惩罚机制',
     #     '马克思主义劳动理论与当代自动化生产模式'
-     ]
+    ]
 
     author_query = AuthorQuery(index_file='embedded_data/paper_embeddings.index', support_data_file='embedded_data/embedding_support_data.pkl')
     res = author_query.main_query_author(kw_list[:1])
+    # import pdb; pdb.set_trace()
+
     # import pdb; pdb.set_trace()
 
     #author = '闵超-2212005'

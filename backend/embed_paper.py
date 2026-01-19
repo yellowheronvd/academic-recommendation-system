@@ -15,6 +15,9 @@ import atexit
 
 from preprocess.dataloader import load_paper_data
 from utils.gpu_utils import wait_until_gpu_free, select_device, clear_gpu_memory
+from logger_config import get_logger
+
+logger = get_logger(__name__)
 
 import ssl
 
@@ -28,6 +31,96 @@ except ImportError:
 # 使用标准tqdm
 from tqdm import tqdm
 
+class CUDAManager:
+    """统一的CUDA设备管理器"""
+    def __init__(self):
+        self.device = self._setup_device()
+        self._setup_cuda()
+    
+    def _setup_device(self):
+        """设置并验证CUDA设备"""
+        if torch.cuda.is_available():
+            device = torch.device('cuda')
+            print(f"✅ CUDA 可用，使用设备: {torch.cuda.get_device_name(0)}")
+            print(f"✅ CUDA 版本: {torch.version.cuda}")
+            print(f"✅ 当前内存使用: {torch.cuda.memory_allocated(0) / 1024**2:.2f} MB")
+            return device
+        else:
+            device = torch.device('cpu')
+            print("❌ CUDA 不可用，使用 CPU")
+            return device
+    
+    def _setup_cuda(self):
+        """CUDA 配置"""
+        if self.device.type == 'cuda':
+            # 设置 CUDA 优化选项
+            torch.backends.cudnn.benchmark = True
+            torch.backends.cudnn.deterministic = False
+            # 清空缓存
+            torch.cuda.empty_cache()
+    
+    def safe_cuda_operation(self, func, *args, **kwargs):
+        """安全的CUDA操作包装器"""
+        try:
+            if self.device.type == 'cuda':
+                torch.cuda.synchronize()  # 同步确保之前操作完成
+            
+            result = func(*args, **kwargs)
+            
+            if self.device.type == 'cuda':
+                torch.cuda.synchronize()  # 同步确保操作完成
+            
+            return result
+            
+        except RuntimeError as e:
+            print(f"❌ CUDA 运行时错误: {e}")
+            print("堆栈跟踪:")
+            traceback.print_exc()
+            
+            # 尝试清理和恢复
+            if self.device.type == 'cuda':
+                torch.cuda.empty_cache()
+            
+            raise
+    
+    def get_memory_info(self):
+        """获取内存信息"""
+        if self.device.type == 'cuda':
+            return {
+                'allocated': torch.cuda.memory_allocated(0) / 1024**3,
+                'cached': torch.cuda.memory_reserved(0) / 1024**3,
+                'max_allocated': torch.cuda.max_memory_allocated(0) / 1024**3
+            }
+        return {}
+
+    def to_device(self, data, device=None):
+        """自动将数据移动到指定设备"""
+        if device is None:
+            device = self.device
+        
+        if isinstance(data, torch.Tensor):
+            return data.to(device)
+        elif isinstance(data, list):
+            return [self.to_device(item, device) for item in data]
+        elif isinstance(data, dict):
+            return {k: self.to_device(v, device) for k, v in data.items()}
+        else:
+            return data
+
+    def ensure_same_device(self, *tensors):
+        """确保所有张量在同一设备上"""
+        device_tensors = []
+        for tensor in tensors:
+            if isinstance(tensor, torch.Tensor):
+                device_tensors.append(self.to_device(tensor))
+            else:
+                device_tensors.append(tensor)
+        return device_tensors
+
+# 初始化全局CUDA管理器
+cuda_manager = CUDAManager()
+device = cuda_manager.device
+
 class PaperEmbedding:
     def __init__(self, use_gpu: bool = True, model_path: str = None):
         self.model = None
@@ -36,6 +129,10 @@ class PaperEmbedding:
         self._last_used_time = time.time()
         self._keep_alive_seconds = 30 * 60  # 30分钟
         self._shutdown_requested = False
+        
+        # 使用全局设备管理器
+        self.device = device
+        print(f"🎯 使用统一设备管理: {self.device}")
         
         # 强制使用gte-Qwen2-7B-instruct模型
         if model_path is None:
@@ -48,31 +145,6 @@ class PaperEmbedding:
         
         # 针对大型模型的内存优化设置
         self._setup_large_model_environment()
-        
-        # 设备选择策略：优先GPU，但使用更保守的内存管理
-        if use_gpu and torch.cuda.is_available():
-            try:
-                # 检查GPU内存
-                torch.cuda.empty_cache()
-                total_memory = torch.cuda.get_device_properties(0).total_memory
-                allocated_memory = torch.cuda.memory_allocated()
-                available_memory = total_memory - allocated_memory
-                
-                # gte-Qwen2-7B-instruct需要大量内存，设置更高阈值
-                if available_memory > 8 * 1024**3:  # 需要至少8GB可用内存
-                    self.device = torch.device('cuda')
-                    print(f"✅ 使用GPU: {torch.cuda.get_device_name()}")
-                    print(f"可用内存: {available_memory/1024**3:.1f}GB")
-                else:
-                    self.device = torch.device('cpu')
-                    print(f"⚠️ GPU内存不足，切换到CPU模式")
-                    print(f"可用内存: {available_memory/1024**3:.1f}GB < 8GB阈值")
-            except Exception as e:
-                self.device = torch.device('cpu')
-                print(f"GPU检测失败，使用CPU: {e}")
-        else:
-            self.device = torch.device('cpu')
-            print("使用CPU模式")
         
         # 禁用轻量级模型回退，强制使用指定模型
         self._use_lightweight_model = False
@@ -118,9 +190,7 @@ class PaperEmbedding:
                         self.model.to('cpu')
                     
                     # 清理GPU缓存
-                    if torch.cuda.is_available():
-                        torch.cuda.empty_cache()
-                        torch.cuda.synchronize()
+                    cuda_manager.safe_cuda_operation(torch.cuda.empty_cache)
                     
                     self._is_loaded = False
                     print("✅ 已释放GPU内存，模型保持在CPU")
@@ -264,13 +334,8 @@ class PaperEmbedding:
         # 清理Python垃圾
         gc.collect()
         
-        # 清理CUDA内存
-        if torch.cuda.is_available():
-            try:
-                torch.cuda.empty_cache()
-                torch.cuda.synchronize()
-            except:
-                pass
+        # 使用CUDA管理器安全清理
+        cuda_manager.safe_cuda_operation(torch.cuda.empty_cache)
 
     @lru_cache(maxsize=200)
     def _cached_embed_query(self, query: str) -> np.ndarray:
@@ -280,7 +345,9 @@ class PaperEmbedding:
         prompt = f"Instruct: {retrieval_instruct}\nQuery: "
         
         with torch.no_grad():
-            return self.model.encode([query], prompt=prompt, show_progress_bar=False, batch_size=1)
+            return cuda_manager.safe_cuda_operation(
+                lambda: self.model.encode([query], prompt=prompt, show_progress_bar=False, batch_size=1)
+            )
 
     def embed_query(self, queries: List[str]):
         '''
@@ -305,15 +372,19 @@ class PaperEmbedding:
                 
                 for i in range(0, len(queries), batch_size):
                     batch_queries = queries[i:i+batch_size]
-                    with torch.no_grad():
-                        batch_embeddings = self.model.encode(
-                            batch_queries, 
-                            prompt=prompt, 
-                            show_progress_bar=False,
-                            batch_size=1,
-                            convert_to_tensor=False,
-                            normalize_embeddings=True
-                        )
+                    
+                    def process_batch():
+                        with torch.no_grad():
+                            return self.model.encode(
+                                batch_queries, 
+                                prompt=prompt, 
+                                show_progress_bar=False,
+                                batch_size=1,
+                                convert_to_tensor=False,
+                                normalize_embeddings=True
+                            )
+                    
+                    batch_embeddings = cuda_manager.safe_cuda_operation(process_batch)
                     all_embeddings.append(batch_embeddings)
                     
                     # 每个批次后都清理内存
@@ -340,16 +411,19 @@ class PaperEmbedding:
             # 单文档处理避免内存溢出
             all_embeddings = []
             for paper_str in paper_strings:
-                with torch.no_grad():
-                    embedding = self.model.encode(
-                        [paper_str], 
-                        prompt=prompt, 
-                        show_progress_bar=False,
-                        batch_size=1,
-                        convert_to_tensor=False,
-                        normalize_embeddings=True
-                    )
-                    all_embeddings.append(embedding[0])  # 取单个结果
+                def process_single():
+                    with torch.no_grad():
+                        return self.model.encode(
+                            [paper_str], 
+                            prompt=prompt, 
+                            show_progress_bar=False,
+                            batch_size=1,
+                            convert_to_tensor=False,
+                            normalize_embeddings=True
+                        )
+                
+                embedding = cuda_manager.safe_cuda_operation(process_single)
+                all_embeddings.append(embedding[0])  # 取单个结果
                 self._force_memory_cleanup()
             
             return np.array(all_embeddings)
@@ -377,14 +451,18 @@ class PaperEmbedding:
             
             for i in range(0, len(documents), batch_size):
                 batch_docs = documents[i:i+batch_size]
-                with torch.no_grad():
-                    batch_embeddings = self.model.encode(
-                        batch_docs, 
-                        show_progress_bar=False,
-                        batch_size=1,
-                        convert_to_tensor=False,
-                        normalize_embeddings=True
-                    )
+                
+                def process_batch():
+                    with torch.no_grad():
+                        return self.model.encode(
+                            batch_docs, 
+                            show_progress_bar=False,
+                            batch_size=1,
+                            convert_to_tensor=False,
+                            normalize_embeddings=True
+                        )
+                
+                batch_embeddings = cuda_manager.safe_cuda_operation(process_batch)
                 all_embeddings.append(batch_embeddings)
                 
                 # 每个文档后都清理内存
@@ -430,16 +508,9 @@ class PaperEmbedding:
             embedding_dim = "unknown"
             max_seq_length = "unknown"
         
-        # GPU内存信息
-        gpu_info = {}
-        if torch.cuda.is_available():
-            try:
-                gpu_info = {
-                    "gpu_memory_allocated": f"{torch.cuda.memory_allocated() / 1024**3:.2f} GB",
-                    "gpu_memory_cached": f"{torch.cuda.memory_reserved() / 1024**3:.2f} GB"
-                }
-            except:
-                pass
+        # 获取GPU内存信息
+        gpu_info = cuda_manager.get_memory_info()
+        gpu_info_str = {k: f"{v:.2f} GB" for k, v in gpu_info.items()} if gpu_info else {}
         
         return {
             "model_name": "gte-Qwen2-7B-instruct",
@@ -448,7 +519,7 @@ class PaperEmbedding:
             "embedding_dimension": embedding_dim,
             "max_seq_length": max_seq_length,
             "preloaded": self._is_loaded,
-            **gpu_info
+            **gpu_info_str
         }
 
     def _cleanup_on_exit(self):
@@ -706,8 +777,7 @@ class RetrievalEngine:
         """清理内存"""
         if self.model:
             self.model.clear_model()
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
+        cuda_manager.safe_cuda_operation(torch.cuda.empty_cache)
 
     def parse_results(self, results: List[Tuple[str, float]]) -> Tuple[pd.DataFrame, Dict[str, List[Tuple[str, float]]]]:
         """解析结果"""

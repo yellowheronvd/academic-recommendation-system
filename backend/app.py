@@ -1,7 +1,8 @@
-
 import threading
 import time
 import socket
+import json
+import numpy as np
 
 from flask import Flask, render_template, request, jsonify
 
@@ -11,10 +12,62 @@ os.environ['HF_ENDPOINT'] = 'https://hf-mirror.com'
 from flask import Flask, render_template, request, jsonify
 from query_author import AuthorQuery
 from ollama_manage import llm_explain
-authorQuery = AuthorQuery(use_llm_expand = True)   # DEBUG 暂时拿掉了
 
+# 自定义JSON编码器，处理NumPy类型
+class NumpyJSONEncoder(json.JSONEncoder):
+    def default(self, obj):
+        if isinstance(obj, (np.integer, np.int32, np.int64)):
+            return int(obj)
+        elif isinstance(obj, (np.floating, np.float32, np.float64)):
+            return float(obj)
+        elif isinstance(obj, np.ndarray):
+            return obj.tolist()
+        elif isinstance(obj, np.bool_):
+            return bool(obj)
+        return super().default(obj)
+
+# 辅助函数：确保数据可JSON序列化
+def ensure_json_serializable(data):
+    """递归转换NumPy类型为Python原生类型"""
+    if isinstance(data, dict):
+        return {k: ensure_json_serializable(v) for k, v in data.items()}
+    elif isinstance(data, list):
+        return [ensure_json_serializable(item) for item in data]
+    elif isinstance(data, (np.integer, np.int32, np.int64)):
+        return int(data)
+    elif isinstance(data, (np.floating, np.float32, np.float64)):
+        return float(data)
+    elif isinstance(data, np.ndarray):
+        return data.tolist()
+    elif isinstance(data, np.bool_):
+        return bool(data)
+    else:
+        return data
+
+# 修改AuthorQuery类以处理数据类型转换
+class SerializableAuthorQuery:
+    def __init__(self, use_llm_expand=True):
+        self.author_query = AuthorQuery(use_llm_expand=use_llm_expand)
+    
+    def main_query_author(self, queries, top_k=50):
+        result = self.author_query.main_query_author(queries, top_k)
+        return ensure_json_serializable(result)
+    
+    def main_author_search_by_name(self, query):
+        result = self.author_query.main_author_search_by_name(query)
+        return ensure_json_serializable(result)
+    
+    def main_search_similar_author(self, author_id):
+        result = self.author_query.main_search_similar_author(author_id)
+        return ensure_json_serializable(result)
+
+# 初始化查询对象
+authorQuery = SerializableAuthorQuery(use_llm_expand=True)
 
 app = Flask(__name__, template_folder='html_templates')
+
+# 设置自定义JSON编码器
+app.json_encoder = NumpyJSONEncoder
 
 root_dir = r'D:\xiongyc\Concept_Author_Retrieve\backend'
 
@@ -31,20 +84,9 @@ def results():
 
     if not query:
         return "查询内容为空", 400
-    return render_template('results.html', type=search_type, query=query)  # 返回搜索结果页面
-    # if search_type == 'field':
-    #     # 调用研究领域相关的检索逻辑
-        
-    # elif search_type == 'author':
-    #     # 调用作者相关的检索逻辑
-    #     results = search_by_author(query)
-    # else:
-    #     return "未知的检索类型", 400
+    return render_template('results.html', type=search_type, query=query)
 
-    
-
-
-# # 处理搜索请求
+# 处理搜索请求
 @app.route('/api/filed_search', methods=['GET'])
 def search():
     query = request.args.get('query')  # 获取查询参数
@@ -65,7 +107,6 @@ def author_candidates():
     # 调用查询函数
     result = authorQuery.main_author_search_by_name(query)
     return jsonify(result)  # 返回 JSON 结果
-    
 
 @app.route('/api/searchAuthor', methods=['GET'])
 def search_author():
@@ -94,7 +135,6 @@ def explain():
     调用 llm 进行评估
     '''
     data = request.json
-    # import pdb; pdb.set_trace()
     query = data['query']
     paperlist = data['paper_list']
     rank = data['rank']
@@ -102,7 +142,6 @@ def explain():
     
     res = llm_explain(query, paperlist, rank, user_call)
     return {'details': res}, 200
-
 
 def send_tcp_messages():
     """Background thread function to send TCP messages periodically"""
@@ -127,7 +166,6 @@ def send_tcp_messages():
         # Wait 30 minutes before next message
         time.sleep(30*60)
 
-
 if __name__ == '__main__':
     tcp_thread = threading.Thread(target=send_tcp_messages)
     tcp_thread.daemon = True  # Dies when main thread dies
@@ -135,4 +173,4 @@ if __name__ == '__main__':
 
     # debug = True
     debug = False
-    app.run(debug=debug, host='0.0.0.0', port=16787, threaded=True)  #  本地测试
+    app.run(debug=debug, host='0.0.0.0', port=16787, threaded=True)
