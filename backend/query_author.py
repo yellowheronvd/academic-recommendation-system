@@ -12,7 +12,8 @@ import json
 
 from embed_paper import RetrievalEngine, PaperEmbedding
 from preprocess.dataloader import load_paper_data
-from ollama_manage import ollamaManager, query_expand ,llm_explain
+from query_expand import query_expand
+from llm_explain import llm_explain
 
 from logger_config import get_logger
 logger = get_logger(__name__)

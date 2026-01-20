@@ -22,9 +22,9 @@ def query_expand(query: str) -> str:
 
     2. 扩展原则：
     - 保持原始需求的核心语义（权重占比60%）
-    - 横向覆盖一两个相关学科领域
-    - 纵向延伸2个应用层级（如理论、技术、政策等）
+    - 纵向覆盖尽可能多的子研究领域
     - 避免过度拓展，聚焦查询问题本身
+    - 如果输入的需求属于社科领域，则描述应涉及理论应用、方法论和实际影响，保持其专业性，不混入技术词汇；而属于技术领域则涉及算法、系统和工具，要深入技术和研究细节，避免宽泛术语。
 
     3. 双模输出要求：
     [自然语言部分]
@@ -34,13 +34,13 @@ def query_expand(query: str) -> str:
 
     [JSON部分]
     - 生成"domain_related_keywords"字段
-    - 包含3-5个精确的领域术语
-    - 关键词需同时覆盖横向学科与纵向层级
+    - 包含3-5个精确的学术领域术语
+    - 关键词需尽可能覆盖纵向层级
      排除泛化词汇（如"分析""影响"）
     {{
     "domain_related_keywords": ["关键词1", "关键词2", ...]
+    "en_domain_related_keywords": ["key1", "key2", ...]
     }}
-
 
     请同时输出自然语言描述与标准JSON格式
     输入：{query}
@@ -51,7 +51,6 @@ def query_expand(query: str) -> str:
         model="qwen-plus",
         messages=[{'role': 'user', 'content': advanced_prompt.format(query=query)}],
         result_format="message",
-
     )
     
 
