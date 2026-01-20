@@ -6,7 +6,8 @@ import dashscope
 import re
 import torch
 import time
-
+from dotenv import load_dotenv
+load_dotenv()
 dashscope.base_http_api_url = 'https://dashscope.aliyuncs.com/api/v1'
 
 
@@ -46,7 +47,7 @@ def query_expand(query: str) -> str:
     """
 
     response = Generation.call(
-        api_key=os.getenv("DASHSCOPE_API_KEY"),
+        api_key = os.getenv("question_translate_API_KEY"),
         model="qwen-plus",
         messages=[{'role': 'user', 'content': advanced_prompt.format(query=query)}],
         result_format="message",
@@ -59,5 +60,8 @@ def query_expand(query: str) -> str:
     return response.output.choices[0].message.content
 
 if __name__ == '__main__':
-    query = '宋朝士族政治对士人阶层的影响'
+    query = '后训练和微调有什么区别？'
+    time1 = time.time()
     print(query_expand(query))
+    time2 = time.time()
+    print(f'time cost: {time2 - time1}')

@@ -9,3 +9,8 @@ backend/*.idea/*
 backend/output/*
 test/*
 *.DS_Store
+
+
+# Added by setup script
+.env
+config.json
