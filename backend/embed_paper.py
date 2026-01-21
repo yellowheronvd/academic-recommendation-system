@@ -1,6 +1,8 @@
 import torch
 import numpy as np
 import dashscope
+import json
+from collections import deque
 from sentence_transformers import SentenceTransformer
 import os
 import pickle
@@ -10,15 +12,22 @@ import traceback
 from typing import Dict, List, Tuple
 import pandas as pd
 from functools import lru_cache
-import threading
-import atexit
 from pymilvus import Collection, FieldSchema, CollectionSchema, DataType, connections, utility
-import json
+from dotenv import load_dotenv
+from pathlib import Path
+from openai import OpenAI
+load_dotenv()
+dashscope.base_http_api_url = 'https://dashscope.aliyuncs.com/api/v1'
+dashscope.api_key = os.getenv("embedding_API_KEY")
+if not dashscope.api_key:
+    raise ValueError("embedding_API_KEY environment variable is not set")
 
+# 初始化OpenAI客户端用于Batch接口
+openai_client = OpenAI(
+    api_key=os.getenv("embedding_API_KEY"),
+    base_url="https://dashscope.aliyuncs.com/compatible-mode/v1"
+)
 from preprocess.dataloader import load_paper_data
-from utils.gpu_utils import wait_until_gpu_free, select_device, clear_gpu_memory
-
-import ssl
 
 # 忽略 tqdm 警告
 try:
@@ -32,13 +41,41 @@ from tqdm import tqdm
 
 class PaperEmbedding:
     """使用 dashscope TextEmbedding 的轻量嵌入器（text-embedding-v4，1024维）。"""
-    def __init__(self, use_gpu: bool = True, model_path: str = None):
+    def __init__(self, batch_mode: bool = False, batch_size: int = 100):
         self.model_name = "text-embedding-v4"
         self.embedding_dim = 1024
+        self.batch_mode = batch_mode
+        self.batch_size = batch_size
+        self.batch_output_dir = "batch_output"
+        os.makedirs(self.batch_output_dir, exist_ok=True)
+        
+        # 添加 API 调用频率限制
+        self.api_call_times = deque(maxlen=50)  # 存储最近 50 次调用的时间
+        self.minute_window = 60  # 1 分钟窗口
 
     def _call_embeddings(self, inputs: List[str]) -> np.ndarray:
         if not inputs:
             return np.zeros((0, self.embedding_dim), dtype=np.float32)
+        
+        # 限制 API 调用频率：每分钟最多 50 次
+        current_time = time.time()
+        # 移除 1 分钟前的调用记录
+        while self.api_call_times and current_time - self.api_call_times[0] > self.minute_window:
+            self.api_call_times.popleft()
+        
+        # 如果已经达到限制，等待直到可以调用
+        if len(self.api_call_times) >= 50:
+            wait_time = self.minute_window - (current_time - self.api_call_times[0])
+            if wait_time > 0:
+                print(f"API 调用频率限制，等待 {wait_time:.2f} 秒")
+                time.sleep(wait_time)
+            # 再次清理过期记录
+            current_time = time.time()
+            while self.api_call_times and current_time - self.api_call_times[0] > self.minute_window:
+                self.api_call_times.popleft()
+        
+        # 记录本次调用时间
+        self.api_call_times.append(time.time())
 
         resp = dashscope.TextEmbedding.call(
             model=self.model_name,
@@ -71,7 +108,9 @@ class PaperEmbedding:
 
     def embed_paper(self, documents: List[str]):
         if len(documents) == 0:
-            return None
+            return np.array([])
+        if self.batch_mode:
+            return self._call_embeddings_batch(documents)
         return self._call_embeddings(documents)
 
     def clear_model(self):
@@ -84,12 +123,149 @@ class PaperEmbedding:
             "device": "api",
             "embedding_dimension": self.embedding_dim,
             "max_seq_length": None,
-            "preloaded": True
+            "preloaded": True,
+            "batch_mode": self.batch_mode
         }
 
     def _force_memory_cleanup(self):
         import gc
         gc.collect()
+
+    def _generate_batch_file(self, inputs: List[str], file_name: str) -> str:
+        """生成Batch任务的JSONL文件"""
+        file_path = os.path.join(self.batch_output_dir, file_name)
+        with open(file_path, 'w', encoding='utf-8') as f:
+            for i, text in enumerate(inputs):
+                item = {
+                    "custom_id": f"item_{i}",
+                    "method": "POST",
+                    "url": "/v1/embeddings",
+                    "body": {
+                        "model": self.model_name,
+                        "input": text
+                    }
+                }
+                f.write(json.dumps(item, ensure_ascii=False) + '\n')
+        return file_path
+
+    def _upload_file(self, file_path: str) -> str:
+        """上传文件到OpenAI"""
+        print(f"正在上传文件: {file_path}")
+        file_object = openai_client.files.create(
+            file=Path(file_path),
+            purpose="batch"
+        )
+        print(f"文件上传成功，文件ID: {file_object.id}")
+        return file_object.id
+
+    def _create_batch_job(self, input_file_id: str) -> str:
+        """创建Batch任务"""
+        print(f"正在创建Batch任务")
+        batch = openai_client.batches.create(
+            input_file_id=input_file_id,
+            endpoint="/v1/embeddings",
+            completion_window="24h"
+        )
+        print(f"Batch任务创建成功，任务ID: {batch.id}")
+        return batch.id
+
+    def _check_batch_status(self, batch_id: str) -> str:
+        """检查Batch任务状态"""
+        batch = openai_client.batches.retrieve(batch_id=batch_id)
+        return batch.status
+
+    def _get_batch_results(self, batch_id: str) -> List[Dict]:
+        """获取Batch任务结果"""
+        batch = openai_client.batches.retrieve(batch_id=batch_id)
+        if batch.output_file_id:
+            print(f"正在获取Batch任务结果，输出文件ID: {batch.output_file_id}")
+            # 获取输出文件内容
+            output = openai_client.files.content(batch.output_file_id)
+            output_content = output.text
+            
+            # 解析结果
+            results = []
+            for line in output_content.strip().split('\n'):
+                if line:
+                    item = json.loads(line)
+                    results.append(item)
+            return results
+        return []
+
+    def _call_embeddings_batch(self, inputs: List[str]) -> np.ndarray:
+        """使用Batch接口调用嵌入"""
+        if not inputs:
+            return np.zeros((0, self.embedding_dim), dtype=np.float32)
+        
+        # 生成文件名
+        timestamp = int(time.time())
+        file_name = f"batch_embeddings_{timestamp}.jsonl"
+        
+        # 生成JSONL文件
+        file_path = self._generate_batch_file(inputs, file_name)
+        
+        try:
+            # 上传文件
+            try:
+                file_id = self._upload_file(file_path)
+            except Exception as e:
+                print(f"❌ 文件上传失败: {e}")
+                return np.zeros((0, self.embedding_dim), dtype=np.float32)
+            
+            # 创建Batch任务
+            try:
+                batch_id = self._create_batch_job(file_id)
+            except Exception as e:
+                print(f"❌ 创建Batch任务失败: {e}")
+                return np.zeros((0, self.embedding_dim), dtype=np.float32)
+            
+            # 等待任务完成
+            print(f"等待Batch任务完成...")
+            try:
+                max_wait_time = 24 * 60 * 60  # 最大等待时间24小时
+                start_time = time.time()
+                while True:
+                    status = self._check_batch_status(batch_id)
+                    print(f"Batch任务状态: {status}")
+                    if status in ["completed", "failed", "cancelled"]:
+                        break
+                    if time.time() - start_time > max_wait_time:
+                        print("❌ Batch任务超时")
+                        break
+                    time.sleep(30)  # 每30秒检查一次
+            except Exception as e:
+                print(f"❌ 检查Batch任务状态失败: {e}")
+                return np.zeros((0, self.embedding_dim), dtype=np.float32)
+            
+            # 获取结果
+            try:
+                results = self._get_batch_results(batch_id)
+            except Exception as e:
+                print(f"❌ 获取Batch任务结果失败: {e}")
+                return np.zeros((0, self.embedding_dim), dtype=np.float32)
+            
+            # 处理结果
+            embeddings = []
+            for result in results:
+                if result.get("status") == "completed":
+                    embedding = result.get("response", {}).get("body", {}).get("data", [{}])[0].get("embedding")
+                    if embedding:
+                        embeddings.append(embedding)
+                else:
+                    print(f"⚠️  处理项失败: {result.get('custom_id')}, 错误: {result.get('error', {}).get('message')}")
+            
+            if not embeddings:
+                print("⚠️  未获取到有效的嵌入结果")
+                return np.zeros((0, self.embedding_dim), dtype=np.float32)
+            
+            return np.array(embeddings, dtype=np.float32)
+        finally:
+            # 清理临时文件
+            if os.path.exists(file_path):
+                try:
+                    os.remove(file_path)
+                except Exception as e:
+                    print(f"⚠️  清理临时文件失败: {e}")
 
 
 class RetrievalEngine:
@@ -115,6 +291,9 @@ class RetrievalEngine:
         try:
             connections.connect(host=self.milvus_host, port=self.milvus_port)
             print(f"✅ 连接到Milvus服务器: {self.milvus_host}:{self.milvus_port}")
+            # 检查连接是否成功
+            if not connections.has_connection('default'):
+                raise Exception("Milvus connection failed")
         except Exception as e:
             print(f"❌ 连接Milvus失败: {e}")
             raise
@@ -456,14 +635,14 @@ def format_embedding_paper_string(paper_data: Dict[str, str]) -> str:
     return " ".join(parts) if parts else "无内容"
 
 
-def main_embed_paper(collection_name='paper_embeddings'):
+def main_embed_paper(collection_name='paper_embeddings', batch_mode: bool = False):
     """主函数 - 使用Milvus进行论文嵌入"""
     print("=" * 60)
     print("🎯 Milvus论文嵌入系统")
     print("=" * 60)
     
     # 使用dashscope嵌入模型
-    embedder = PaperEmbedding(use_gpu=True)
+    embedder = PaperEmbedding(batch_mode=batch_mode)
     
     # 显示模型信息
     info = embedder.get_model_info()
@@ -510,5 +689,45 @@ def main_embed_paper(collection_name='paper_embeddings'):
     print("=" * 60)
 
 
+def test_embedding():
+    """测试嵌入功能"""
+    print("=" * 60)
+    print("🧪 测试嵌入功能")
+    print("=" * 60)
+    
+    # 测试文本
+    test_texts = [
+        "This is a test sentence for embedding",
+        "Another test sentence to check embedding quality",
+        "Testing API rate limiting functionality"
+    ]
+    
+    # 测试实时模式
+    print("\n1. 测试实时模式:")
+    realtime_embedder = PaperEmbedding(batch_mode=False)
+    start_time = time.time()
+    realtime_embeddings = realtime_embedder.embed_paper(test_texts)
+    end_time = time.time()
+    print(f"   实时模式嵌入结果形状: {realtime_embeddings.shape}")
+    print(f"   实时模式执行时间: {end_time - start_time:.2f} 秒")
+    
+    # 测试Batch模式（仅展示，不会实际执行完整任务）
+    print("\n2. 测试Batch模式:")
+    batch_embedder = PaperEmbedding(batch_mode=True)
+    print("   Batch模式已初始化")
+    print("   要实际运行Batch模式，请使用命令: python embed_paper.py --batch")
+    
+    print("\n✅ 嵌入功能测试完成！")
+
 if __name__ == "__main__":
-    main_embed_paper('paper_embeddings')
+    import argparse
+    parser = argparse.ArgumentParser(description="Milvus论文嵌入系统")
+    parser.add_argument('--collection', type=str, default='paper_embeddings', help='Milvus集合名称')
+    parser.add_argument('--batch', action='store_true', help='使用Batch模式进行嵌入')
+    parser.add_argument('--test', action='store_true', help='运行嵌入功能测试')
+    args = parser.parse_args()
+    
+    if args.test:
+        test_embedding()
+    else:
+        main_embed_paper(collection_name=args.collection, batch_mode=args.batch)
