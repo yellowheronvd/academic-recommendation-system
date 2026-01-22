@@ -1,18 +1,13 @@
-import torch
 import numpy as np
 import dashscope
-import json
-from collections import deque
-from sentence_transformers import SentenceTransformer
 import os
 import pickle
 import warnings
 import time
-import traceback
+import threading
 from typing import Dict, List, Tuple
 import pandas as pd
 from functools import lru_cache
-from pymilvus import Collection, FieldSchema, CollectionSchema, DataType, connections, utility
 from dotenv import load_dotenv
 from pathlib import Path
 from openai import OpenAI
@@ -27,6 +22,9 @@ openai_client = OpenAI(
     api_key=os.getenv("embedding_API_KEY"),
     base_url="https://dashscope.aliyuncs.com/compatible-mode/v1"
 )
+# 兼容 Batch 操作的基准 URL（与 OpenAI 兼容的 dashscope 接口）
+COMPAT_BASE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+import requests
 from preprocess.dataloader import load_paper_data
 
 # 忽略 tqdm 警告
@@ -39,43 +37,49 @@ except ImportError:
 # 使用标准tqdm
 from tqdm import tqdm
 
+class RateLimiter:
+    """速率限制器，确保每分钟不超过50次调用"""
+    def __init__(self, max_calls: int = 50, period: int = 60):
+        self.max_calls = max_calls
+        self.period = period
+        self.calls = []
+        self.lock = threading.Lock()
+    
+    def __call__(self):
+        """调用前检查速率限制"""
+        with self.lock:
+            now = time.time()
+            # 清理过期的调用记录
+            self.calls = [t for t in self.calls if now - t < self.period]
+            
+            # 检查是否超过限制
+            if len(self.calls) >= self.max_calls:
+                # 计算需要等待的时间
+                oldest_call = self.calls[0]
+                wait_time = self.period - (now - oldest_call)
+                if wait_time > 0:
+                    print(f"⏳ 速率限制：等待 {wait_time:.2f} 秒")
+                    time.sleep(wait_time)
+                # 再次清理
+                now = time.time()
+                self.calls = [t for t in self.calls if now - t < self.period]
+            
+            # 记录本次调用
+            self.calls.append(time.time())
+
 class PaperEmbedding:
     """使用 dashscope TextEmbedding 的轻量嵌入器（text-embedding-v4，1024维）。"""
-    def __init__(self, batch_mode: bool = False, batch_size: int = 100):
+    def __init__(self, use_gpu: bool = True, model_path: str = None):
         self.model_name = "text-embedding-v4"
         self.embedding_dim = 1024
-        self.batch_mode = batch_mode
-        self.batch_size = batch_size
-        self.batch_output_dir = "batch_output"
-        os.makedirs(self.batch_output_dir, exist_ok=True)
-        
-        # 添加 API 调用频率限制
-        self.api_call_times = deque(maxlen=50)  # 存储最近 50 次调用的时间
-        self.minute_window = 60  # 1 分钟窗口
+        self.rate_limiter = RateLimiter(max_calls=50, period=60)
 
     def _call_embeddings(self, inputs: List[str]) -> np.ndarray:
         if not inputs:
             return np.zeros((0, self.embedding_dim), dtype=np.float32)
-        
-        # 限制 API 调用频率：每分钟最多 50 次
-        current_time = time.time()
-        # 移除 1 分钟前的调用记录
-        while self.api_call_times and current_time - self.api_call_times[0] > self.minute_window:
-            self.api_call_times.popleft()
-        
-        # 如果已经达到限制，等待直到可以调用
-        if len(self.api_call_times) >= 50:
-            wait_time = self.minute_window - (current_time - self.api_call_times[0])
-            if wait_time > 0:
-                print(f"API 调用频率限制，等待 {wait_time:.2f} 秒")
-                time.sleep(wait_time)
-            # 再次清理过期记录
-            current_time = time.time()
-            while self.api_call_times and current_time - self.api_call_times[0] > self.minute_window:
-                self.api_call_times.popleft()
-        
-        # 记录本次调用时间
-        self.api_call_times.append(time.time())
+
+        # 检查速率限制
+        self.rate_limiter()
 
         resp = dashscope.TextEmbedding.call(
             model=self.model_name,
@@ -108,10 +112,162 @@ class PaperEmbedding:
 
     def embed_paper(self, documents: List[str]):
         if len(documents) == 0:
-            return np.array([])
-        if self.batch_mode:
-            return self._call_embeddings_batch(documents)
+            return None
         return self._call_embeddings(documents)
+
+    def create_batch_embedding(self, documents: Dict[str, str], output_dir: str = 'batch_output'):
+        """使用阿里云Batch接口批量创建嵌入"""
+        print("🔨 开始Batch批量嵌入任务...")
+        
+        # 创建输出目录
+        os.makedirs(output_dir, exist_ok=True)
+        
+        # 阿里云Batch接口单次最大数量为10
+        MAX_BATCH_SIZE = 10
+        
+        # 将文档分批处理
+        documents_list = list(documents.items())
+        total_docs = len(documents_list)
+        all_embeddings = {}
+        
+        print(f"� 总文档数: {total_docs}")
+        print(f"🎯 每批处理: {MAX_BATCH_SIZE} 个文档")
+        
+        # 分批处理
+        for batch_idx in range(0, total_docs, MAX_BATCH_SIZE):
+            batch_docs = documents_list[batch_idx:batch_idx+MAX_BATCH_SIZE]
+            batch_size = len(batch_docs)
+            print(f"\n🔄 处理批次 {batch_idx//MAX_BATCH_SIZE + 1}: {batch_size} 个文档")
+            
+            # 准备JSONL文件
+            batch_jsonl_file = os.path.join(output_dir, f'batch_embeddings_{batch_idx}.jsonl')
+            with open(batch_jsonl_file, 'w', encoding='utf-8') as f:
+                for doc_id, text in batch_docs:
+                    # 构建请求
+                    request = {
+                        "custom_id": doc_id,
+                        "method": "POST",
+                        "url": "/v1/embeddings",
+                        "body": {
+                            "model": "text-embedding-v4",
+                            "input": text,
+                            "dimensions": self.embedding_dim
+                        }
+                    }
+                    import json
+                    f.write(json.dumps(request, ensure_ascii=False) + '\n')
+            
+            print(f"📁 生成Batch请求文件: {batch_jsonl_file}")
+            
+            # 上传文件
+            def upload_file(file_path):
+                print(f"正在上传包含请求信息的JSONL文件...")
+                file_object = openai_client.files.create(
+                    file=Path(file_path),
+                    purpose="batch"
+                )
+                print(f"文件上传成功。得到文件ID: {file_object.id}")
+                return file_object.id
+            
+            file_id = upload_file(batch_jsonl_file)
+            
+            # 创建Batch任务（使用 HTTP 请求替代缺失的 client.batches 接口）
+            def create_batch_job(input_file_id):
+                print(f"正在基于文件ID，创建Batch任务...")
+                url = f"{COMPAT_BASE_URL}/batches"
+                headers = {
+                    "Authorization": f"Bearer {os.getenv('embedding_API_KEY')}",
+                    "Content-Type": "application/json"
+                }
+                payload = {
+                    "input_file_id": input_file_id,
+                    "endpoint": "/v1/embeddings",
+                    "completion_window": "24h"
+                }
+                resp = requests.post(url, headers=headers, json=payload)
+                try:
+                    resp.raise_for_status()
+                except Exception as e:
+                    print(f"❌ 创建 Batch 任务失败: {e} - {resp.text}")
+                    raise
+                data = resp.json()
+                batch_id = data.get("id")
+                print(f"Batch任务创建完成。得到Batch任务ID: {batch_id}")
+                return batch_id
+
+            batch_id = create_batch_job(file_id)
+
+            # 检查任务状态（轮询）
+            def check_job_status(batch_id):
+                while True:
+                    print(f"正在检查Batch任务状态...")
+                    url = f"{COMPAT_BASE_URL}/batches/{batch_id}"
+                    headers = {"Authorization": f"Bearer {os.getenv('embedding_API_KEY')}"}
+                    resp = requests.get(url, headers=headers)
+                    try:
+                        resp.raise_for_status()
+                    except Exception as e:
+                        print(f"❌ 检查 Batch 状态失败: {e} - {resp.text}")
+                        raise
+                    data = resp.json()
+                    status = data.get("status")
+                    print(f"Batch任务状态: {status}")
+
+                    if status in ["completed", "failed", "cancelled"]:
+                        return status
+
+                    time.sleep(60)
+
+            status = check_job_status(batch_id)
+
+            if status != "completed":
+                print(f"❌ Batch任务失败，状态: {status}")
+                continue
+
+            # 获取输出文件ID
+            def get_output_id(batch_id):
+                print(f"正在获取Batch任务中执行成功请求的输出文件ID...")
+                url = f"{COMPAT_BASE_URL}/batches/{batch_id}"
+                headers = {"Authorization": f"Bearer {os.getenv('embedding_API_KEY')}"}
+                resp = requests.get(url, headers=headers)
+                resp.raise_for_status()
+                data = resp.json()
+                output_file_id = data.get("output_file_id") or data.get("output")
+                print(f"输出文件ID: {output_file_id}")
+                return output_file_id
+
+            output_file_id = get_output_id(batch_id)
+            
+            # 下载并处理结果
+            def download_output_file(file_id):
+                print(f"正在下载输出文件...")
+                output = openai_client.files.content(file_id)
+                output_path = os.path.join(output_dir, f'output_{file_id}.jsonl')
+                
+                with open(output_path, 'wb') as f:
+                    f.write(output.read())
+                
+                print(f"输出文件已保存至: {output_path}")
+                return output_path
+            
+            output_path = download_output_file(output_file_id)
+            
+            # 处理结果
+            with open(output_path, 'r', encoding='utf-8') as f:
+                for line in f:
+                    import json
+                    try:
+                        result = json.loads(line)
+                        if 'custom_id' in result and 'response' in result:
+                            doc_id = result['custom_id']
+                            embedding = result['response']['data'][0]['embedding']
+                            all_embeddings[doc_id] = np.array(embedding, dtype=np.float32)
+                    except Exception as e:
+                        print(f"❌ 处理结果行失败: {e}")
+                        continue
+        
+        print(f"\n✅ Batch批量嵌入完成，成功处理 {len(all_embeddings)} 个文档")
+        return all_embeddings if all_embeddings else None
 
     def clear_model(self):
         return None
@@ -123,460 +279,18 @@ class PaperEmbedding:
             "device": "api",
             "embedding_dimension": self.embedding_dim,
             "max_seq_length": None,
-            "preloaded": True,
-            "batch_mode": self.batch_mode
+            "preloaded": True
         }
-
-    def _force_memory_cleanup(self):
-        import gc
-        gc.collect()
-
-    def _generate_batch_file(self, inputs: List[str], file_name: str) -> str:
-        """生成Batch任务的JSONL文件"""
-        file_path = os.path.join(self.batch_output_dir, file_name)
-        with open(file_path, 'w', encoding='utf-8') as f:
-            for i, text in enumerate(inputs):
-                item = {
-                    "custom_id": f"item_{i}",
-                    "method": "POST",
-                    "url": "/v1/embeddings",
-                    "body": {
-                        "model": self.model_name,
-                        "input": text
-                    }
-                }
-                f.write(json.dumps(item, ensure_ascii=False) + '\n')
-        return file_path
-
-    def _upload_file(self, file_path: str) -> str:
-        """上传文件到OpenAI"""
-        print(f"正在上传文件: {file_path}")
-        file_object = openai_client.files.create(
-            file=Path(file_path),
-            purpose="batch"
-        )
-        print(f"文件上传成功，文件ID: {file_object.id}")
-        return file_object.id
-
-    def _create_batch_job(self, input_file_id: str) -> str:
-        """创建Batch任务"""
-        print(f"正在创建Batch任务")
-        batch = openai_client.batches.create(
-            input_file_id=input_file_id,
-            endpoint="/v1/embeddings",
-            completion_window="24h"
-        )
-        print(f"Batch任务创建成功，任务ID: {batch.id}")
-        return batch.id
-
-    def _check_batch_status(self, batch_id: str) -> str:
-        """检查Batch任务状态"""
-        batch = openai_client.batches.retrieve(batch_id=batch_id)
-        return batch.status
-
-    def _get_batch_results(self, batch_id: str) -> List[Dict]:
-        """获取Batch任务结果"""
-        batch = openai_client.batches.retrieve(batch_id=batch_id)
-        if batch.output_file_id:
-            print(f"正在获取Batch任务结果，输出文件ID: {batch.output_file_id}")
-            # 获取输出文件内容
-            output = openai_client.files.content(batch.output_file_id)
-            output_content = output.text
-            
-            # 解析结果
-            results = []
-            for line in output_content.strip().split('\n'):
-                if line:
-                    item = json.loads(line)
-                    results.append(item)
-            return results
-        return []
-
-    def _call_embeddings_batch(self, inputs: List[str]) -> np.ndarray:
-        """使用Batch接口调用嵌入"""
-        if not inputs:
-            return np.zeros((0, self.embedding_dim), dtype=np.float32)
-        
-        # 生成文件名
-        timestamp = int(time.time())
-        file_name = f"batch_embeddings_{timestamp}.jsonl"
-        
-        # 生成JSONL文件
-        file_path = self._generate_batch_file(inputs, file_name)
-        
-        try:
-            # 上传文件
-            try:
-                file_id = self._upload_file(file_path)
-            except Exception as e:
-                print(f"❌ 文件上传失败: {e}")
-                return np.zeros((0, self.embedding_dim), dtype=np.float32)
-            
-            # 创建Batch任务
-            try:
-                batch_id = self._create_batch_job(file_id)
-            except Exception as e:
-                print(f"❌ 创建Batch任务失败: {e}")
-                return np.zeros((0, self.embedding_dim), dtype=np.float32)
-            
-            # 等待任务完成
-            print(f"等待Batch任务完成...")
-            try:
-                max_wait_time = 24 * 60 * 60  # 最大等待时间24小时
-                start_time = time.time()
-                while True:
-                    status = self._check_batch_status(batch_id)
-                    print(f"Batch任务状态: {status}")
-                    if status in ["completed", "failed", "cancelled"]:
-                        break
-                    if time.time() - start_time > max_wait_time:
-                        print("❌ Batch任务超时")
-                        break
-                    time.sleep(30)  # 每30秒检查一次
-            except Exception as e:
-                print(f"❌ 检查Batch任务状态失败: {e}")
-                return np.zeros((0, self.embedding_dim), dtype=np.float32)
-            
-            # 获取结果
-            try:
-                results = self._get_batch_results(batch_id)
-            except Exception as e:
-                print(f"❌ 获取Batch任务结果失败: {e}")
-                return np.zeros((0, self.embedding_dim), dtype=np.float32)
-            
-            # 处理结果
-            embeddings = []
-            for result in results:
-                if result.get("status") == "completed":
-                    embedding = result.get("response", {}).get("body", {}).get("data", [{}])[0].get("embedding")
-                    if embedding:
-                        embeddings.append(embedding)
-                else:
-                    print(f"⚠️  处理项失败: {result.get('custom_id')}, 错误: {result.get('error', {}).get('message')}")
-            
-            if not embeddings:
-                print("⚠️  未获取到有效的嵌入结果")
-                return np.zeros((0, self.embedding_dim), dtype=np.float32)
-            
-            return np.array(embeddings, dtype=np.float32)
-        finally:
-            # 清理临时文件
-            if os.path.exists(file_path):
-                try:
-                    os.remove(file_path)
-                except Exception as e:
-                    print(f"⚠️  清理临时文件失败: {e}")
+    
 
 
 class RetrievalEngine:
-    def __init__(self, collection_name: str = 'paper_embeddings', embedder_obj: PaperEmbedding = None, if_clear: bool = True, milvus_host: str = 'localhost', milvus_port: str = '19530'):
+    def __init__(self, index_file: str = 'faiss_index.index', embedder_obj: PaperEmbedding = None, metadata: List[str] = None):
         self.model = embedder_obj
-        self.collection_name = collection_name
-        self.if_clear = if_clear
-        self.milvus_host = milvus_host
-        self.milvus_port = milvus_port
-        
+        self.index_file = index_file
+        self.metadata = metadata or []
         # 使用 text-embedding-v4 的嵌入维度是1024
         self.embedding_dim = 1024
-        
-        # 连接Milvus
-        self.connect_to_milvus()
-        
-        # 初始化集合
-        self.collection = None
-        self.init_collection()
-
-    def connect_to_milvus(self):
-        """连接到Milvus数据库"""
-        try:
-            connections.connect(host=self.milvus_host, port=self.milvus_port)
-            print(f"✅ 连接到Milvus服务器: {self.milvus_host}:{self.milvus_port}")
-            # 检查连接是否成功
-            if not connections.has_connection('default'):
-                raise Exception("Milvus connection failed")
-        except Exception as e:
-            print(f"❌ 连接Milvus失败: {e}")
-            raise
-
-    def init_collection(self):
-        """初始化Milvus集合"""
-        # 检查集合是否存在
-        if utility.has_collection(self.collection_name):
-            print(f"📂 加载现有集合: {self.collection_name}")
-            self.collection = Collection(self.collection_name)
-        else:
-            print(f"🆕 创建新集合: {self.collection_name}")
-            # 定义集合模式
-            fields = [
-                FieldSchema(name="id", dtype=DataType.INT64, is_primary=True, auto_id=True),
-                FieldSchema(name="embedding", dtype=DataType.FLOAT_VECTOR, dim=self.embedding_dim),
-                FieldSchema(name="doc_id", dtype=DataType.VARCHAR, max_length=65535),
-                FieldSchema(name="title", dtype=DataType.VARCHAR, max_length=65535),
-                FieldSchema(name="author", dtype=DataType.VARCHAR, max_length=65535)
-            ]
-            
-            schema = CollectionSchema(fields, description="论文嵌入集合")
-            
-            # 创建集合
-            self.collection = Collection(self.collection_name, schema)
-            
-            # 创建索引
-            index_params = {
-                "index_type": "IVF_FLAT",
-                "metric_type": "COSINE",
-                "params": {"nlist": 1024}
-            }
-            self.collection.create_index(field_name="embedding", index_params=index_params)
-            print("✅ Milvus索引创建完成")
-
-    def build_index(self, documents: Dict[str, str], batch_size: int = 10):
-        """构建索引 - 使用Milvus"""
-        print("🔨 开始构建Milvus索引...")
-        documents_list = list(documents.items())
-        total_docs = len(documents_list)
-        
-        if total_docs == 0:
-            print("❌ 没有文档可处理")
-            return
-        
-        print(f"📊 总文档数: {total_docs}")
-        print(f"🎯 使用批处理大小: {batch_size}")
-        
-        # 确保集合已加载
-        self.collection.load()
-        
-        progress_bar = tqdm(total=total_docs, desc="构建Milvus索引")
-        processed_count = 0
-        
-        for i in range(0, total_docs, batch_size):
-            batch_docs = documents_list[i:i+batch_size]
-            
-            try:
-                # 提取文档ID和文本
-                doc_ids = []
-                batch_texts = []
-                
-                for doc_id, doc_text in batch_docs:
-                    doc_ids.append(doc_id)
-                    batch_texts.append(doc_text)
-                
-                # 嵌入文档
-                batch_embeddings = self.model.embed_paper(batch_texts)
-                
-                if batch_embeddings is not None:
-                    # 检查维度并调整
-                    if batch_embeddings.shape[1] != self.embedding_dim:
-                        print(f"🔄 调整嵌入维度: {batch_embeddings.shape[1]} -> {self.embedding_dim}")
-                        if batch_embeddings.shape[1] > self.embedding_dim:
-                            batch_embeddings = batch_embeddings[:, :self.embedding_dim]
-                        else:
-                            padded = np.zeros((len(batch_embeddings), self.embedding_dim))
-                            padded[:, :batch_embeddings.shape[1]] = batch_embeddings
-                            batch_embeddings = padded
-                    
-                    # 分解doc_id获取作者和标题信息
-                    authors = []
-                    titles = []
-                    
-                    for doc_id in doc_ids:
-                        parts = doc_id.split('@@@')
-                        if len(parts) >= 3:
-                            first_author = parts[0]
-                            last_author = parts[1]
-                            title = parts[2]
-                            author_info = f"{first_author}, {last_author}"
-                        else:
-                            author_info = "Unknown Author"
-                            title = doc_id
-                        authors.append(author_info)
-                        titles.append(title)
-                    
-                    # 准备插入数据
-                    entities = [
-                        batch_embeddings.astype('float32').tolist(),  # embeddings
-                        doc_ids,  # doc_id
-                        titles,   # title
-                        authors   # author
-                    ]
-                    
-                    # 插入到Milvus
-                    insert_result = self.collection.insert(entities)
-                    
-                    processed_count += len(batch_docs)
-                    progress_bar.update(len(batch_docs))
-                
-                # 定期刷新和清理
-                if processed_count % 1000 == 0:
-                    self.collection.flush()
-                    cleanup_fn = getattr(self.model, "_force_memory_cleanup", None)
-                    if callable(cleanup_fn):
-                        cleanup_fn()
-                    print(f"💾 已保存检查点: {processed_count}/{total_docs}")
-                    
-            except Exception as e:
-                print(f"❌ 处理批次 {i} 失败: {e}")
-                traceback.print_exc()
-                continue
-        
-        progress_bar.close()
-        
-        # 刷新并创建索引
-        self.collection.flush()
-        print(f"✅ Milvus索引构建完成，共处理 {processed_count} 个文档")
-        
-        # 重新创建索引以优化性能
-        if not self.collection.has_index():
-            index_params = {
-                "index_type": "IVF_FLAT",
-                "metric_type": "COSINE",
-                "params": {"nlist": 1024}
-            }
-            self.collection.create_index(field_name="embedding", index_params=index_params)
-        
-        # 加载集合用于搜索
-        self.collection.load()
-        
-        if self.if_clear:
-            self._clear()
-
-    def search(self, query: str, top_k=50, sim_lower_bound=0.4) -> List[Tuple[str, float]]:
-        """使用Milvus进行最近邻搜索"""
-        try:
-            print(f"🔍 搜索查询: {query[:50]}...")
-            
-            # 获取查询嵌入
-            query_embedding = self.model.embed_query([query])
-            if query_embedding is None:
-                return []
-            
-            # 调整维度
-            if query_embedding.shape[1] != self.embedding_dim:
-                print(f"🔄 调整查询维度: {query_embedding.shape[1]} -> {self.embedding_dim}")
-                if query_embedding.shape[1] > self.embedding_dim:
-                    query_embedding = query_embedding[:, :self.embedding_dim]
-                else:
-                    padded = np.zeros((1, self.embedding_dim))
-                    padded[:, :query_embedding.shape[1]] = query_embedding
-                    query_embedding = padded
-            
-            # 搜索参数
-            search_params = {
-                "metric_type": "COSINE",
-                "params": {"nprobe": 10}
-            }
-            
-            # 在Milvus中执行搜索
-            results = self.collection.search(
-                data=query_embedding.astype('float32').tolist(),
-                anns_field="embedding",
-                param=search_params,
-                limit=top_k * 2,  # 搜索更多结果以便过滤
-                expr=None,
-                output_fields=["doc_id", "title", "author"]
-            )
-            
-            # 处理结果
-            processed_results = []
-            for hits in results:
-                for hit in hits:
-                    doc_id = hit.entity.get('doc_id')
-                    title = hit.entity.get('title')
-                    author = hit.entity.get('author')
-                    distance = hit.distance
-                    
-                    # 计算相似度（从距离转换）
-                    similarity = 1 - distance  # 对于COSINE距离，相似度 = 1 - 距离
-                    
-                    if similarity >= sim_lower_bound:
-                        processed_results.append((doc_id, similarity))
-            
-            # 排序并限制数量
-            processed_results = sorted(processed_results, key=lambda x: x[1], reverse=True)[:top_k]
-            
-            print(f"✅ 搜索完成，返回 {len(processed_results)} 个结果")
-            
-            if self.if_clear:
-                self._clear()
-                
-            return processed_results
-            
-        except Exception as e:
-            print(f"❌ search 错误: {e}")
-            traceback.print_exc()
-            self._clear()
-            return []
-
-    def search_by_paper(self, papers: List[Dict[str, str]], top_k=50, sim_lower_bound=0.3) -> List[Tuple[str, float]]:
-        """通过论文搜索相似论文 - 使用Milvus"""
-        try:
-            print(f"🔍 搜索 {len(papers)} 篇论文的相似论文...")
-            
-            # 获取查询嵌入
-            query_embeddings = self.model.embed_query_papers(papers)
-            if query_embeddings is None or len(query_embeddings) == 0:
-                print("❌ 查询嵌入为空")
-                return []
-            
-            # 调整维度
-            if query_embeddings.shape[1] != self.embedding_dim:
-                print(f"🔄 调整查询维度: {query_embeddings.shape[1]} -> {self.embedding_dim}")
-                if query_embeddings.shape[1] > self.embedding_dim:
-                    query_embeddings = query_embeddings[:, :self.embedding_dim]
-                else:
-                    padded = np.zeros((len(query_embeddings), self.embedding_dim))
-                    padded[:, :query_embeddings.shape[1]] = query_embeddings
-                    query_embeddings = padded
-            
-            # 搜索参数
-            search_params = {
-                "metric_type": "COSINE",
-                "params": {"nprobe": 10}
-            }
-            
-            # 在Milvus中执行搜索
-            results = self.collection.search(
-                data=query_embeddings.astype('float32').tolist(),
-                anns_field="embedding",
-                param=search_params,
-                limit=top_k * 2,
-                expr=None,
-                output_fields=["doc_id", "title", "author"]
-            )
-            
-            # 聚合结果
-            all_results = {}
-            for query_idx, hits in enumerate(results):
-                for hit in hits:
-                    doc_id = hit.entity.get('doc_id')
-                    distance = hit.distance
-                    
-                    # 计算相似度
-                    similarity = 1 - distance
-                    
-                    if similarity >= sim_lower_bound:
-                        if doc_id not in all_results or similarity > all_results[doc_id]:
-                            all_results[doc_id] = similarity
-            
-            # 排序返回
-            final_results = sorted(all_results.items(), key=lambda x: x[1], reverse=True)[:top_k]
-            print(f"✅ 论文搜索完成，返回 {len(final_results)} 个结果")
-            
-            if self.if_clear:
-                self._clear()
-                
-            return final_results
-            
-        except Exception as e:
-            print(f"❌ search_by_paper 错误: {e}")
-            traceback.print_exc()
-            self._clear()
-            return []
-
-    def _clear(self):
-        """清理内存"""
-        if self.model:
-            self.model.clear_model()
-        cuda_manager.safe_cuda_operation(torch.cuda.empty_cache)
 
     def parse_results(self, results: List[Tuple[str, float]]) -> Tuple[pd.DataFrame, Dict[str, List[Tuple[str, float]]]]:
         """解析结果"""
@@ -634,45 +348,134 @@ def format_embedding_paper_string(paper_data: Dict[str, str]) -> str:
     return " ".join(parts) if parts else "无内容"
 
 
-def main_embed_paper(collection_name='paper_embeddings', batch_mode: bool = False):
-    """主函数 - 使用Milvus进行论文嵌入"""
-    print("=" * 60)
-    print("🎯 Milvus论文嵌入系统")
-    print("=" * 60)
+class BatchEmbeddingProcessor:
+    """批量嵌入处理器"""
+    def __init__(self, embedder: PaperEmbedding):
+        self.embedder = embedder
     
-    # 使用dashscope嵌入模型
-    embedder = PaperEmbedding(batch_mode=batch_mode)
+    def process_batch(self, paper_data_map: Dict[str, Dict[str, str]], output_dir: str = 'batch_output'):
+        """处理批量嵌入任务"""
+        print("=" * 60)
+        print("🎯 批量嵌入处理系统")
+        print("=" * 60)
+        
+        # 保存点文件路径
+        checkpoint_file = os.path.join('embedded_data', 'batch_checkpoint.pkl')
+        os.makedirs('embedded_data', exist_ok=True)
+        
+        # 检查是否存在保存点
+        processed_docs = set()
+        all_embeddings = {}
+        
+        if os.path.exists(checkpoint_file):
+            print("🔍 发现保存点，加载已处理的文档...")
+            with open(checkpoint_file, 'rb') as f:
+                checkpoint_data = pickle.load(f)
+                processed_docs = set(checkpoint_data.get('processed_docs', []))
+                all_embeddings = checkpoint_data.get('embeddings', {})
+            print(f"✅ 已加载 {len(processed_docs)} 个已处理文档")
+        
+        # 准备文档
+        documents = {}
+        for doc_id, paper_data in paper_data_map.items():
+            if doc_id not in processed_docs:
+                documents[doc_id] = format_embedding_paper_string(paper_data)
+        
+        total_docs = len(paper_data_map)
+        remaining_docs = len(documents)
+        
+        print(f"📊 总文档数: {total_docs}")
+        print(f"✅ 已处理文档数: {len(processed_docs)}")
+        print(f"⏳ 剩余文档数: {remaining_docs}")
+        
+        if remaining_docs == 0:
+            print("🎉 所有文档已处理完成！")
+            # 保存最终结果
+            embedding_file = os.path.join('embedded_data', 'paper_embeddings.pkl')
+            with open(embedding_file, 'wb') as f:
+                pickle.dump(all_embeddings, f)
+            print(f"✅ 嵌入结果已保存至: {embedding_file}")
+            print("\n" + "=" * 60)
+            print("✅ 批量嵌入处理完成！")
+            print("=" * 60)
+            return
+        
+        # 使用Batch接口处理剩余文档
+        batch_embeddings = self.embedder.create_batch_embedding(documents, output_dir)
+        
+        if batch_embeddings:
+            # 合并嵌入结果
+            all_embeddings.update(batch_embeddings)
+            
+            # 更新已处理文档集合
+            processed_docs.update(batch_embeddings.keys())
+            
+            # 保存检查点
+            checkpoint_data = {
+                'processed_docs': list(processed_docs),
+                'embeddings': all_embeddings,
+                'last_updated': time.strftime('%Y-%m-%d %H:%M:%S')
+            }
+            with open(checkpoint_file, 'wb') as f:
+                pickle.dump(checkpoint_data, f)
+            print(f"✅ 保存点已更新，已处理 {len(processed_docs)} 个文档")
+            
+            # 保存嵌入结果
+            embedding_file = os.path.join('embedded_data', 'paper_embeddings.pkl')
+            with open(embedding_file, 'wb') as f:
+                pickle.dump(all_embeddings, f)
+            print(f"✅ 嵌入结果已保存至: {embedding_file}")
+        
+        print("\n" + "=" * 60)
+        print("✅ 批量嵌入处理完成！")
+        print("=" * 60)
+
+class QueryEmbeddingProcessor:
+    """查询嵌入处理器"""
+    def __init__(self, embedder: PaperEmbedding):
+        self.embedder = embedder
     
-    # 显示模型信息
-    info = embedder.get_model_info()
-    print("\n📋 模型信息:")
-    for k, v in info.items():
-        print(f"  {k}: {v}")
+    def embed_query(self, query: str):
+        """嵌入单个查询"""
+        return self.embedder.embed_query([query])
     
-    # 创建输出目录
-    os.makedirs('embedded_data', exist_ok=True)
-    
-    # 初始化检索引擎
-    engine = RetrievalEngine(
-        collection_name=collection_name,
-        embedder_obj=embedder,
-        if_clear=True
-    )
+    def embed_queries(self, queries: List[str], concurrent: bool = True):
+        """嵌入多个查询，支持并发"""
+        if concurrent:
+            # 并发处理
+            import concurrent.futures
+            results = []
+            
+            with concurrent.futures.ThreadPoolExecutor(max_workers=10) as executor:
+                future_to_query = {executor.submit(self.embed_query, q): q for q in queries}
+                for future in concurrent.futures.as_completed(future_to_query):
+                    try:
+                        result = future.result()
+                        results.append(result)
+                    except Exception as e:
+                        print(f"❌ 嵌入查询失败: {e}")
+                        results.append(None)
+            
+            return results
+        else:
+            # 串行处理
+            return [self.embed_query(q) for q in queries]
+
+
+def main_batch_process():
+    """批量处理主函数"""
+    embedder = PaperEmbedding(use_gpu=True)
+    processor = BatchEmbeddingProcessor(embedder)
     
     # 加载数据
     root_dir = os.path.dirname(os.path.abspath(__file__))
-    data_file = os.path.join(root_dir, "data/2000-2024论文数据 20250214.xlsx")
+    data_file = r'D:\hjf\academic-recommendation-system\data\2000-2024论文数据 20250214.xlsx'
     
     print(f"\n📂 加载论文数据: {data_file}")
     paper_data_map, author_paper_map, author_data_map = load_paper_data(data_file)
     
-    print(f"📊 开始构建Milvus索引，文档数量: {len(paper_data_map)}")
-    
-    # 构建索引
-    engine.build_index(
-        {k: format_embedding_paper_string(v) for k, v in paper_data_map.items()},
-        batch_size=100
-    )
+    # 处理批量嵌入
+    processor.process_batch(paper_data_map)
     
     # 保存支持数据
     support_file = os.path.join('embedded_data', 'embedding_support_data.pkl')
@@ -682,51 +485,80 @@ def main_embed_paper(collection_name='paper_embeddings', batch_mode: bool = Fals
             'author_paper_map': author_paper_map,
             'author_data_map': author_data_map
         }, f)
+
+def main_batch_example():
+    """批量处理示例主函数（使用示例数据）"""
+    embedder = PaperEmbedding(use_gpu=True)
+    processor = BatchEmbeddingProcessor(embedder)
     
+    # 创建示例数据
+    paper_data_map = {
+        'paper1@@@Author1@@@Title1': {
+            'title': '深度学习在自然语言处理中的应用',
+            'keywords': '深度学习,自然语言处理,神经网络',
+            'paper journal/conference name': 'ICML',
+            'paper subject': '计算机科学'
+        },
+        'paper2@@@Author2@@@Title2': {
+            'title': '计算机视觉中的目标检测技术',
+            'keywords': '计算机视觉,目标检测,深度学习',
+            'paper journal/conference name': 'CVPR',
+            'paper subject': '计算机科学'
+        },
+        'paper3@@@Author3@@@Title3': {
+            'title': '强化学习在游戏AI中的应用',
+            'keywords': '强化学习,游戏AI,机器学习',
+            'paper journal/conference name': 'NeurIPS',
+            'paper subject': '计算机科学'
+        },
+        'paper4@@@Author4@@@Title4': {
+            'title': '大语言模型的训练与优化',
+            'keywords': '大语言模型,训练,优化',
+            'paper journal/conference name': 'ICLR',
+            'paper subject': '计算机科学'
+        },
+        'paper5@@@Author5@@@Title5': {
+            'title': '知识图谱的构建与应用',
+            'keywords': '知识图谱,构建,应用',
+            'paper journal/conference name': 'AAAI',
+            'paper subject': '计算机科学'
+        }
+    }
+
+    print(f"📊 准备处理 {len(paper_data_map)} 条示例论文数据")
+    # 处理批量嵌入
+    results = processor.process_batch(paper_data_map)
+    print(results)
+
+def main_query_example():
+    """查询示例主函数"""
+    embedder = PaperEmbedding(use_gpu=True)
+    processor = QueryEmbeddingProcessor(embedder)
+    
+    # 示例查询
+    queries = ["深度学习", "自然语言处理", "计算机视觉"]
+    
+    print("=" * 60)
+    print("🎯 查询嵌入示例")
+    print("=" * 60)
+    
+    # 并发处理查询
+    results = processor.embed_queries(queries, concurrent=True)
+    
+    print(f"✅ 嵌入完成，处理了 {len(results)} 个查询")
+    for i, (query, result) in enumerate(zip(queries, results)):
+        if result is not None:
+            print(f"📋 查询 {i+1}: {query[:30]}... -> 嵌入维度: {result.shape}")
+        else:
+            print(f"❌ 查询 {i+1}: {query[:30]}... -> 嵌入失败")
+    print(results)
     print("\n" + "=" * 60)
-    print("✅ Milvus论文嵌入系统完成！")
+    print("✅ 查询嵌入示例完成！")
     print("=" * 60)
 
-
-def test_embedding():
-    """测试嵌入功能"""
-    print("=" * 60)
-    print("🧪 测试嵌入功能")
-    print("=" * 60)
-    
-    # 测试文本
-    test_texts = [
-        "This is a test sentence for embedding",
-        "Another test sentence to check embedding quality",
-        "Testing API rate limiting functionality"
-    ]
-    
-    # 测试实时模式
-    print("\n1. 测试实时模式:")
-    realtime_embedder = PaperEmbedding(batch_mode=False)
-    start_time = time.time()
-    realtime_embeddings = realtime_embedder.embed_paper(test_texts)
-    end_time = time.time()
-    print(f"   实时模式嵌入结果形状: {realtime_embeddings.shape}")
-    print(f"   实时模式执行时间: {end_time - start_time:.2f} 秒")
-    
-    # 测试Batch模式（仅展示，不会实际执行完整任务）
-    print("\n2. 测试Batch模式:")
-    batch_embedder = PaperEmbedding(batch_mode=True)
-    print("   Batch模式已初始化")
-    print("   要实际运行Batch模式，请使用命令: python embed_paper.py --batch")
-    
-    print("\n✅ 嵌入功能测试完成！")
 
 if __name__ == "__main__":
-    import argparse
-    parser = argparse.ArgumentParser(description="Milvus论文嵌入系统")
-    parser.add_argument('--collection', type=str, default='paper_embeddings', help='Milvus集合名称')
-    parser.add_argument('--batch', action='store_true', help='使用Batch模式进行嵌入')
-    parser.add_argument('--test', action='store_true', help='运行嵌入功能测试')
-    args = parser.parse_args()
-    
-    if args.test:
-        test_embedding()
-    else:
-        main_embed_paper(collection_name=args.collection, batch_mode=args.batch)
+    # 运行批量处理
+    # 运行查询示例
+    main_batch_example()
+    # main_query_example()
