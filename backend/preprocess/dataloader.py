@@ -5,7 +5,7 @@ import pandas as pd
 import os
 from tqdm import tqdm
 import sys
-from typing import List, Dict, Any, Tuple, Union
+from typing import List, Dict, Any, Tuple, Union, Set
 from functools import lru_cache
 
 root_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -13,10 +13,15 @@ root_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.append(root_dir)
 
 # @lru_cache(maxsize=None)
-def load_paper_data(path: str) -> Tuple[Dict[str, Dict[str, str]], Dict[str, List[str]], Dict[str, Union[int, str]]]:
+def load_paper_data(path: str) -> Tuple[
+    Dict[str, Dict[str, str]], 
+    Dict[str, Set[str]], 
+    Dict[str, Dict[str, Union[str, int]]]]:
     '''
-    返回两个字典: paper_data_map, author_paper_map
+    返回三个字典: 
         paper_data_map: key 为 {first_author}-{last_author}-{title}，value 为 字典，是论文的各种详细信息
+        author_paper_map: key 为 作者名，value 为 集合，是该作者所有的论文 key
+        author_data_map: key 为 作者名，value 为 字典，是该作者的详细信息
     ''' 
     paper_data = pd.read_excel(path)
     paper_data_map = dict()
@@ -51,10 +56,10 @@ def load_paper_data(path: str) -> Tuple[Dict[str, Dict[str, str]], Dict[str, Lis
                     '作者单位': row['校内通讯作者单位'],
                     '作者工号': row['校内通讯作者工号'],
                 }
-            if first_author not in author_data_map:
-                author_data_map[first_author] = cur_value
+            if last_author not in author_data_map:
+                author_data_map[last_author] = cur_value
             else:
-                author_data_map[first_author] = update_dict(author_data_map[first_author], cur_value)
+                author_data_map[last_author] = update_dict(author_data_map[last_author], cur_value)
                 
   
 
