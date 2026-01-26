@@ -90,7 +90,7 @@ class PaperProcessor:
             paper_id TEXT PRIMARY KEY,
             title TEXT NOT NULL,
             keywords TEXT,
-            publish_time INTEGER,
+            publish_time TEXT,
             venue TEXT,
             vector_id INTEGER,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
@@ -158,7 +158,15 @@ class PaperProcessor:
                     research_direction, author_keywords, keywords
                 )
                 
-                yield paper_id, title, venue, publish_time, embed_text, authors, organization
+                # 构建真正的关键词字段
+                real_keywords = []
+                if author_keywords:
+                    real_keywords.append(author_keywords)
+                if keywords:
+                    real_keywords.append(keywords)
+                real_keywords_str = " ".join(real_keywords)
+                
+                yield paper_id, title, venue, publish_time, embed_text, authors, organization, real_keywords_str
                 
             except Exception as e:
                 print(f"Error reading row {row}: {e}")
@@ -173,26 +181,44 @@ class PaperProcessor:
         try:
             # 尝试解析JSON格式
             import json
-            member_list = json.loads(member_info)
-            
-            for i, member in enumerate(member_list):
-                name = member.get('姓名', '')
-                employee_id = member.get('工号/学号', '')
-                dept = member.get('单位', '')
+            import ast
+            # 清理member_info，移除可能的多余字符
+            member_info_clean = member_info.strip()
+            # 检查是否是有效的JSON格式
+            if member_info_clean.startswith('[') and member_info_clean.endswith(']'):
+                try:
+                    # 首先尝试直接解析
+                    member_list = json.loads(member_info_clean)
+                except json.JSONDecodeError:
+                    # 如果失败，尝试使用ast.literal_eval（更宽容的解析）
+                    member_list = ast.literal_eval(member_info_clean)
                 
-                if not name:
-                    continue
-                
+                if isinstance(member_list, list):
+                    for i, member in enumerate(member_list):
+                        if isinstance(member, dict):
+                            # 提取字段，支持不同的键名格式
+                            name = member.get('姓名', member.get('name', member.get('Name', '')))
+                            employee_id = member.get('工号/学号', member.get('工号', member.get('学号', member.get('employee_id', ''))))
+                            dept = member.get('单位', member.get('department', member.get('dept', '')))
+                            
+                            if not name:
+                                continue
+                            
+                            # 构建学者ID
+                            if employee_id:
+                                scholar_id = f"scholar_{employee_id}"
+                            else:
+                                scholar_id = f"scholar_{hash(name)}_{i}"
 
-                scholar_id = f"scholar_{employee_id}"
-
-                authors.append({
-                    'id': scholar_id,
-                    'name': name,
-                    'department': dept
-                })
+                            authors.append({
+                                'id': scholar_id,
+                                'name': name,
+                                'department': dept
+                            })
                 
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, SyntaxError) as e:
+            print(f"JSON decode error: {e}")
+            print(f"Original member info: {member_info[:100]}...")  # 打印部分原始信息用于调试
             # 如果不是JSON格式，尝试简单解析
             author_list = member_info.split(';') if ';' in member_info else member_info.split(',')
             for i, author_str in enumerate(author_list):
@@ -215,6 +241,8 @@ class PaperProcessor:
                     'name': name,
                     'department': dept
                 })
+        except Exception as e:
+            print(f"Error parsing authors: {e}")
         
         return authors
     
@@ -223,15 +251,15 @@ class PaperProcessor:
         """构建用于embedding的文本"""
         parts = [title or ""]
         if level1_discipline:
-            parts.append(f"一级学科: {level1_discipline}")
+            parts.append(level1_discipline)
         if degree_discipline:
-            parts.append(f"学位学科: {degree_discipline}")
+            parts.append(degree_discipline)
         if research_direction:
-            parts.append(f"研究方向: {research_direction}")
+            parts.append(research_direction)
         if author_keywords:
-            parts.append(f"作者关键词: {author_keywords}")
+            parts.append(author_keywords)
         if keywords:
-            parts.append(f"关键字: {keywords}")
+            parts.append(keywords)
         return " ".join(parts)
     
     def __init__(self, excel_path: str, db_path: str = 'papers.db', batch_size: int = 10, checkpoint_interval: int = 10000):
@@ -288,7 +316,7 @@ class PaperProcessor:
         
         # 处理每篇论文
         for i, item in enumerate(batch):
-            paper_id, title, venue, publish_time, embed_text, authors, organization = item
+            paper_id, title, venue, publish_time, embed_text, authors, organization, real_keywords_str = item
             
             # 获取向量
             vector = embed_dict.get(embed_text)
@@ -306,7 +334,7 @@ class PaperProcessor:
             # 存储论文信息
             self.cursor.execute(
                 "INSERT OR REPLACE INTO papers (paper_id, title, keywords, publish_time, venue, vector_id) VALUES (?, ?, ?, ?, ?, ?)",
-                (paper_id, title, embed_text, publish_time_int, venue, vector_id)
+                (paper_id, title, real_keywords_str, publish_time_int, venue, vector_id)
             )
             
             # 处理作者
@@ -351,15 +379,35 @@ class PaperProcessor:
         try:
             # 尝试不同格式
             if isinstance(publish_time, int):
-                return publish_time
+                # 如果是整数，假设是年份
+                return str(publish_time)
             elif isinstance(publish_time, str):
                 # 尝试YYYY格式
-                if len(publish_time.strip()) == 4:
-                    return int(publish_time.strip())
-                # 尝试其他格式
-                dt = datetime.strptime(publish_time.strip(), '%Y-%m-%d')
-                return dt.year
-        except Exception:
+                stripped_time = publish_time.strip()
+                if len(stripped_time) == 4:
+                    return stripped_time
+                # 尝试YYYY-MM-DD格式
+                try:
+                    dt = datetime.strptime(stripped_time, '%Y-%m-%d')
+                    return stripped_time
+                except ValueError:
+                    # 尝试其他常见日期格式
+                    try:
+                        dt = datetime.strptime(stripped_time, '%Y/%m/%d')
+                        return dt.strftime('%Y-%m-%d')
+                    except ValueError:
+                        # 尝试MM/DD/YYYY格式
+                        try:
+                            dt = datetime.strptime(stripped_time, '%m/%d/%Y')
+                            return dt.strftime('%Y-%m-%d')
+                        except ValueError:
+                            # 尝试其他格式，只提取年份
+                            import re
+                            year_match = re.search(r'\d{4}', stripped_time)
+                            if year_match:
+                                return year_match.group()
+        except Exception as e:
+            print(f"Error parsing publish time: {e}")
             return None
         
         return None
@@ -384,7 +432,7 @@ class PaperProcessor:
                 self.paper_index = faiss.IndexFlatL2(dimension)
                 self.paper_index.add(paper_vectors_np)
             
-            faiss.write_index(self.paper_index, 'paper_index.faiss')
+            faiss.write_index(self.paper_index, 'D:\hjf\academic-recommendation-system\embedded_data\paper_index.faiss')
             print(f"Built paper index with {self.paper_index.ntotal} vectors")
         
         # 计算学者向量并构建索引
@@ -406,7 +454,7 @@ class PaperProcessor:
                 self.scholar_index = faiss.IndexFlatL2(dimension)
                 self.scholar_index.add(scholar_vectors_np)
             
-            faiss.write_index(self.scholar_index, 'scholar_index.faiss')
+            faiss.write_index(self.scholar_index, 'D:\hjf\academic-recommendation-system\embedded_data\scholar_index.faiss')
             print(f"Built scholar index with {self.scholar_index.ntotal} vectors")
     
     def _compute_scholar_vectors(self):
