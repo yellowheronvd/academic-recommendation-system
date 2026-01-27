@@ -45,7 +45,7 @@ except ImportError:
 
 
 class PaperProcessor:
-    def __init__(self, excel_path: str, db_path: str = 'D:\hjf\academic-recommendation-system\backend\data\papers.db', batch_size: int = 10, checkpoint_interval: int = 10000):
+    def __init__(self, excel_path: str, db_path: str = r'D:\hjf\academic-recommendation-system\backend\data\papers.db', batch_size: int = 10, checkpoint_interval: int = 10000):
         """初始化处理器"""
         self.excel_path = excel_path
         self.db_path = db_path
@@ -59,7 +59,37 @@ class PaperProcessor:
         self.conn = None
         self.cursor = None
         self.processed_count = 0  # 已处理的论文数
+        self.vector_dimension = None  # 向量维度
+        self.api_calls = []  # API调用时间记录
+        self.max_api_calls_per_minute = 50  # 每分钟最大API调用次数
+        self.load_existing_indexes()  # 尝试加载已有的索引
         
+    def load_existing_indexes(self):
+        """加载已有的FAISS索引"""
+        import os
+        
+        # 加载论文索引
+        paper_index_path = r'D:\hjf\academic-recommendation-system\embedded_data\paper_index.faiss'
+        if os.path.exists(paper_index_path):
+            try:
+                self.paper_index = faiss.read_index(paper_index_path)
+                # 加载已有的向量
+                # 注意：这里我们需要从数据库中重新加载向量，因为FAISS索引不存储原始向量
+                print(f"Loaded existing paper index with {self.paper_index.ntotal} vectors")
+            except Exception as e:
+                print(f"Error loading existing paper index: {e}")
+                self.paper_index = None
+        
+        # 加载学者索引
+        scholar_index_path = r'D:\hjf\academic-recommendation-system\embedded_data\scholar_index.faiss'
+        if os.path.exists(scholar_index_path):
+            try:
+                self.scholar_index = faiss.read_index(scholar_index_path)
+                print(f"Loaded existing scholar index with {self.scholar_index.ntotal} vectors")
+            except Exception as e:
+                print(f"Error loading existing scholar index: {e}")
+                self.scholar_index = None
+    
     def connect_db(self):
         """连接数据库"""
         import os
@@ -104,6 +134,7 @@ class PaperProcessor:
             name TEXT NOT NULL,
             department TEXT,
             paper_count INTEGER DEFAULT 0,
+            llm_explain TEXT,
             vector_id INTEGER,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
@@ -261,24 +292,7 @@ class PaperProcessor:
         if keywords:
             parts.append(keywords)
         return " ".join(parts)
-    
-    def __init__(self, excel_path: str, db_path: str = 'papers.db', batch_size: int = 10, checkpoint_interval: int = 10000):
-        """初始化处理器"""
-        self.excel_path = excel_path
-        self.db_path = db_path
-        self.batch_size = batch_size
-        self.checkpoint_interval = checkpoint_interval  # 检查点间隔
-        self.paper_index = None  # FAISS论文索引
-        self.scholar_index = None  # FAISS学者索引
-        self.paper_vectors = []  # 论文向量列表
-        self.scholar_vectors = []  # 学者向量列表
-        self.scholar_papers = {}  # 学者论文映射 {scholar_id: [paper_vectors]}
-        self.conn = None
-        self.cursor = None
-        self.processed_count = 0  # 已处理的论文数
-        self.api_calls = []  # API调用时间记录
-        self.max_api_calls_per_minute = 50  # 每分钟最大API调用次数
-    
+        
     def _check_api_rate_limit(self):
         """检查API调用速率限制"""
         import time
@@ -417,23 +431,39 @@ class PaperProcessor:
         # 构建论文索引
         if self.paper_vectors:
             dimension = len(self.paper_vectors[0])
+            self.vector_dimension = dimension
             paper_vectors_np = np.array(self.paper_vectors, dtype=np.float32)
             
-            # 根据是否有GPU选择索引类型
-            if has_gpu:
-                # 使用GPU索引
-                res = faiss.StandardGpuResources()
-                self.paper_index = faiss.GpuIndexFlatL2(res, dimension)
-                self.paper_index.add(paper_vectors_np)
-                # 转换回CPU索引以保存
-                self.paper_index = faiss.index_gpu_to_cpu(self.paper_index)
+            # 检查是否已经存在索引
+            if self.paper_index is None:
+                # 创建新索引
+                if has_gpu:
+                    # 使用GPU索引
+                    res = faiss.StandardGpuResources()
+                    self.paper_index = faiss.GpuIndexFlatL2(res, dimension)
+                    self.paper_index.add(paper_vectors_np)
+                    # 转换回CPU索引以保存
+                    self.paper_index = faiss.index_gpu_to_cpu(self.paper_index)
+                else:
+                    # 使用CPU索引
+                    self.paper_index = faiss.IndexFlatL2(dimension)
+                    self.paper_index.add(paper_vectors_np)
             else:
-                # 使用CPU索引
-                self.paper_index = faiss.IndexFlatL2(dimension)
-                self.paper_index.add(paper_vectors_np)
+                # 向现有索引添加新向量
+                if has_gpu:
+                    # 使用GPU索引
+                    res = faiss.StandardGpuResources()
+                    gpu_index = faiss.index_cpu_to_gpu(res, 0, self.paper_index)
+                    gpu_index.add(paper_vectors_np)
+                    # 转换回CPU索引以保存
+                    self.paper_index = faiss.index_gpu_to_cpu(gpu_index)
+                else:
+                    # 使用CPU索引
+                    self.paper_index.add(paper_vectors_np)
             
-            faiss.write_index(self.paper_index, 'D:\hjf\academic-recommendation-system\embedded_data\paper_index.faiss')
-            print(f"Built paper index with {self.paper_index.ntotal} vectors")
+            # 保存索引
+            faiss.write_index(self.paper_index, r'D:\hjf\academic-recommendation-system\embedded_data\paper_index.faiss')
+            print(f"Updated paper index with {self.paper_index.ntotal} vectors")
         
         # 计算学者向量并构建索引
         self._compute_scholar_vectors()
@@ -441,21 +471,36 @@ class PaperProcessor:
             dimension = len(self.scholar_vectors[0])
             scholar_vectors_np = np.array(self.scholar_vectors, dtype=np.float32)
             
-            # 根据是否有GPU选择索引类型
-            if has_gpu:
-                # 使用GPU索引
-                res = faiss.StandardGpuResources()
-                self.scholar_index = faiss.GpuIndexFlatL2(res, dimension)
-                self.scholar_index.add(scholar_vectors_np)
-                # 转换回CPU索引以保存
-                self.scholar_index = faiss.index_gpu_to_cpu(self.scholar_index)
+            # 检查是否已经存在索引
+            if self.scholar_index is None:
+                # 创建新索引
+                if has_gpu:
+                    # 使用GPU索引
+                    res = faiss.StandardGpuResources()
+                    self.scholar_index = faiss.GpuIndexFlatL2(res, dimension)
+                    self.scholar_index.add(scholar_vectors_np)
+                    # 转换回CPU索引以保存
+                    self.scholar_index = faiss.index_gpu_to_cpu(self.scholar_index)
+                else:
+                    # 使用CPU索引
+                    self.scholar_index = faiss.IndexFlatL2(dimension)
+                    self.scholar_index.add(scholar_vectors_np)
             else:
-                # 使用CPU索引
-                self.scholar_index = faiss.IndexFlatL2(dimension)
-                self.scholar_index.add(scholar_vectors_np)
+                # 向现有索引添加新向量
+                if has_gpu:
+                    # 使用GPU索引
+                    res = faiss.StandardGpuResources()
+                    gpu_index = faiss.index_cpu_to_gpu(res, 0, self.scholar_index)
+                    gpu_index.add(scholar_vectors_np)
+                    # 转换回CPU索引以保存
+                    self.scholar_index = faiss.index_gpu_to_cpu(gpu_index)
+                else:
+                    # 使用CPU索引
+                    self.scholar_index.add(scholar_vectors_np)
             
-            faiss.write_index(self.scholar_index, 'D:\hjf\academic-recommendation-system\embedded_data\scholar_index.faiss')
-            print(f"Built scholar index with {self.scholar_index.ntotal} vectors")
+            # 保存索引
+            faiss.write_index(self.scholar_index, r'D:\hjf\academic-recommendation-system\embedded_data\scholar_index.faiss')
+            print(f"Updated scholar index with {self.scholar_index.ntotal} vectors")
     
     def _compute_scholar_vectors(self):
         """计算学者向量（加权平均）"""
@@ -476,6 +521,18 @@ class PaperProcessor:
                 )
         
         self.conn.commit()
+    def update_scholar_llm_explain(self, scholar_id, llm_explain):
+        """更新学者的LLM解释"""
+        try:
+            self.cursor.execute(
+                "UPDATE scholars SET llm_explain = ? WHERE scholar_id = ?",
+                (llm_explain, scholar_id)
+            )
+            self.conn.commit()
+            return True
+        except Exception as e:
+            print(f"Error updating scholar LLM explain: {e}")
+            return False
     
     def process(self):
         """主处理流程"""
