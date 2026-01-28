@@ -4,13 +4,13 @@
 论文数据处理脚本
 功能：
 1. 逐行读取Excel文件
-2. 批量进行embedding（batch size=10）
+2. 批量进行embedding(batch size=10)
 3. 将论文信息存入SQLite
 4. 构建FAISS论文向量索引
 5. 计算学者向量并构建索引
-6. 检查点机制（每1万条）
-7. FAISS GPU加速
-8. 进度条显示
+6. FAISS GPU加速
+7. 进度条显示
+8. 支持增量处理(路径改为新的xlsx文件即可)
 """
 
 import os
@@ -62,6 +62,7 @@ class PaperProcessor:
         self.vector_dimension = None  # 向量维度
         self.api_calls = []  # API调用时间记录
         self.max_api_calls_per_minute = 50  # 每分钟最大API调用次数
+        self.base_vector_id = 0  # 基础向量ID，用于增量计算
         self.load_existing_indexes()  # 尝试加载已有的索引
         
     def load_existing_indexes(self):
@@ -73,12 +74,14 @@ class PaperProcessor:
         if os.path.exists(paper_index_path):
             try:
                 self.paper_index = faiss.read_index(paper_index_path)
-                # 加载已有的向量
-                # 注意：这里我们需要从数据库中重新加载向量，因为FAISS索引不存储原始向量
+                # 设置基础向量ID为当前索引中的向量数量
+                self.base_vector_id = self.paper_index.ntotal
                 print(f"Loaded existing paper index with {self.paper_index.ntotal} vectors")
+                print(f"Base vector ID set to: {self.base_vector_id}")
             except Exception as e:
                 print(f"Error loading existing paper index: {e}")
                 self.paper_index = None
+                self.base_vector_id = 0
         
         # 加载学者索引
         scholar_index_path = r'D:\hjf\academic-recommendation-system\embedded_data\scholar_index.faiss'
@@ -339,7 +342,7 @@ class PaperProcessor:
                 continue
             
             # 存储向量
-            vector_id = len(self.paper_vectors)
+            vector_id = self.base_vector_id + len(self.paper_vectors)
             self.paper_vectors.append(vector)
             
             # 转换发布时间

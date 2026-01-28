@@ -9,6 +9,8 @@ backend/*.idea/*
 backend/output/*
 test/*
 *.DS_Store
+*.db
+*.faiss
 
 
 # Added by setup script
