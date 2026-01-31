@@ -31,7 +31,7 @@ except ImportError:
 
 # 导入embedding功能
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
-from embedding import get_embedding
+from embedding import get_embedding, close_client
 
 # 尝试导入FAISS并检测GPU
 try:
@@ -63,6 +63,7 @@ class PaperProcessor:
         self.api_calls = []  # API调用时间记录
         self.max_api_calls_per_minute = 50  # 每分钟最大API调用次数
         self.base_vector_id = 0  # 基础向量ID，用于增量计算
+        self.vectors_file = r'D:\hjf\academic-recommendation-system\embedded_data\all_vectors.npy'  # 向量文件路径
         self.load_existing_indexes()  # 尝试加载已有的索引
         
     def load_existing_indexes(self):
@@ -331,6 +332,9 @@ class PaperProcessor:
         # 获取embedding
         embed_dict = get_embedding(texts)
         
+        # 临时存储本次batch的向量
+        batch_vectors = []
+        
         # 处理每篇论文
         for i, item in enumerate(batch):
             paper_id, title, venue, publish_time, embed_text, authors, organization, real_keywords_str = item
@@ -344,6 +348,7 @@ class PaperProcessor:
             # 存储向量
             vector_id = self.base_vector_id + len(self.paper_vectors)
             self.paper_vectors.append(vector)
+            batch_vectors.append(vector)
             
             # 转换发布时间
             publish_time_int = self._parse_publish_time(publish_time)
@@ -385,6 +390,10 @@ class PaperProcessor:
                 if scholar_id not in self.scholar_papers:
                     self.scholar_papers[scholar_id] = []
                 self.scholar_papers[scholar_id].append(vector)
+        
+        # 保存本次batch的向量到npy文件
+        if batch_vectors:
+            self.save_vectors_to_npy(batch_vectors)
         
         self.conn.commit()
     
@@ -429,81 +438,72 @@ class PaperProcessor:
         
         return None
     
-    def build_faiss_indexes(self):
+    def build_faiss_indexes(self, from_npy=False):
         """构建FAISS索引"""
+        if from_npy:
+            # 从npy文件加载向量
+            paper_vectors = self.load_vectors_from_npy()
+            if not paper_vectors:
+                print("No vectors found in npy file")
+                return
+        else:
+            # 使用内存中的向量
+            paper_vectors = self.paper_vectors
+        
         # 构建论文索引
-        if self.paper_vectors:
-            dimension = len(self.paper_vectors[0])
+        if paper_vectors:
+            dimension = len(paper_vectors[0])
             self.vector_dimension = dimension
-            paper_vectors_np = np.array(self.paper_vectors, dtype=np.float32)
+            paper_vectors_np = np.array(paper_vectors, dtype=np.float32)
             
-            # 检查是否已经存在索引
-            if self.paper_index is None:
-                # 创建新索引
-                if has_gpu:
-                    # 使用GPU索引
-                    res = faiss.StandardGpuResources()
-                    self.paper_index = faiss.GpuIndexFlatL2(res, dimension)
-                    self.paper_index.add(paper_vectors_np)
-                    # 转换回CPU索引以保存
-                    self.paper_index = faiss.index_gpu_to_cpu(self.paper_index)
-                else:
-                    # 使用CPU索引
-                    self.paper_index = faiss.IndexFlatL2(dimension)
-                    self.paper_index.add(paper_vectors_np)
+            # 创建新索引（从npy文件构建时总是重新创建）
+            if has_gpu:
+                # 使用GPU索引
+                res = faiss.StandardGpuResources()
+                self.paper_index = faiss.GpuIndexFlatL2(res, dimension)
+                self.paper_index.add(paper_vectors_np)
+                # 转换回CPU索引以保存
+                self.paper_index = faiss.index_gpu_to_cpu(self.paper_index)
             else:
-                # 向现有索引添加新向量
-                if has_gpu:
-                    # 使用GPU索引
-                    res = faiss.StandardGpuResources()
-                    gpu_index = faiss.index_cpu_to_gpu(res, 0, self.paper_index)
-                    gpu_index.add(paper_vectors_np)
-                    # 转换回CPU索引以保存
-                    self.paper_index = faiss.index_gpu_to_cpu(gpu_index)
-                else:
-                    # 使用CPU索引
-                    self.paper_index.add(paper_vectors_np)
+                # 使用CPU索引
+                self.paper_index = faiss.IndexFlatL2(dimension)
+                self.paper_index.add(paper_vectors_np)
             
             # 保存索引
             faiss.write_index(self.paper_index, r'D:\hjf\academic-recommendation-system\embedded_data\paper_index.faiss')
             print(f"Updated paper index with {self.paper_index.ntotal} vectors")
         
         # 计算学者向量并构建索引
-        self._compute_scholar_vectors()
+        if not from_npy:
+            # 只有在非npy模式下才计算学者向量
+            self._compute_scholar_vectors()
+        
         if self.scholar_vectors:
             dimension = len(self.scholar_vectors[0])
             scholar_vectors_np = np.array(self.scholar_vectors, dtype=np.float32)
             
-            # 检查是否已经存在索引
-            if self.scholar_index is None:
-                # 创建新索引
-                if has_gpu:
-                    # 使用GPU索引
-                    res = faiss.StandardGpuResources()
-                    self.scholar_index = faiss.GpuIndexFlatL2(res, dimension)
-                    self.scholar_index.add(scholar_vectors_np)
-                    # 转换回CPU索引以保存
-                    self.scholar_index = faiss.index_gpu_to_cpu(self.scholar_index)
-                else:
-                    # 使用CPU索引
-                    self.scholar_index = faiss.IndexFlatL2(dimension)
-                    self.scholar_index.add(scholar_vectors_np)
+            # 创建新索引
+            if has_gpu:
+                # 使用GPU索引
+                res = faiss.StandardGpuResources()
+                self.scholar_index = faiss.GpuIndexFlatL2(res, dimension)
+                self.scholar_index.add(scholar_vectors_np)
+                # 转换回CPU索引以保存
+                self.scholar_index = faiss.index_gpu_to_cpu(self.scholar_index)
             else:
-                # 向现有索引添加新向量
-                if has_gpu:
-                    # 使用GPU索引
-                    res = faiss.StandardGpuResources()
-                    gpu_index = faiss.index_cpu_to_gpu(res, 0, self.scholar_index)
-                    gpu_index.add(scholar_vectors_np)
-                    # 转换回CPU索引以保存
-                    self.scholar_index = faiss.index_gpu_to_cpu(gpu_index)
-                else:
-                    # 使用CPU索引
-                    self.scholar_index.add(scholar_vectors_np)
+                # 使用CPU索引
+                self.scholar_index = faiss.IndexFlatL2(dimension)
+                self.scholar_index.add(scholar_vectors_np)
             
             # 保存索引
             faiss.write_index(self.scholar_index, r'D:\hjf\academic-recommendation-system\embedded_data\scholar_index.faiss')
             print(f"Updated scholar index with {self.scholar_index.ntotal} vectors")
+    
+    def build_indexes_from_npy(self):
+        """从npy文件构建索引（独立功能）"""
+        print("Building indexes from npy file...")
+        self.build_faiss_indexes(from_npy=True)
+        print("Index building completed")
     
     def _compute_scholar_vectors(self):
         """计算学者向量（加权平均）"""
@@ -524,6 +524,80 @@ class PaperProcessor:
                 )
         
         self.conn.commit()
+    
+    def compute_scholar_vectors_from_db(self):
+        """从数据库计算学者向量（独立功能）"""
+        print("Computing scholar vectors from database...")
+        
+        try:
+            # 连接数据库
+            self.connect_db()
+            
+            # 清空现有学者向量
+            self.scholar_vectors = []
+            self.scholar_papers = {}
+            
+            # 查询所有学者
+            self.cursor.execute("SELECT scholar_id FROM scholars")
+            scholars = self.cursor.fetchall()
+            
+            # 为每个学者查询其论文向量
+            for (scholar_id,) in scholars:
+                # 查询学者的所有论文
+                self.cursor.execute(
+                    "SELECT p.vector_id FROM papers p JOIN paper_authors pa ON p.paper_id = pa.paper_id WHERE pa.scholar_id = ?",
+                    (scholar_id,)
+                )
+                paper_vector_ids = [row[0] for row in self.cursor.fetchall()]
+                
+                # 如果学者有论文
+                if paper_vector_ids:
+                    # 从npy文件加载所有向量
+                    all_vectors = self.load_vectors_from_npy()
+                    if all_vectors:
+                        # 提取学者的论文向量
+                        scholar_vectors = []
+                        for vector_id in paper_vector_ids:
+                            if 0 <= vector_id < len(all_vectors):
+                                scholar_vectors.append(all_vectors[vector_id])
+                        
+                        # 计算平均向量
+                        if scholar_vectors:
+                            self.scholar_papers[scholar_id] = scholar_vectors
+            
+            # 计算学者向量
+            self._compute_scholar_vectors()
+            
+            # 构建学者索引
+            if self.scholar_vectors:
+                dimension = len(self.scholar_vectors[0])
+                scholar_vectors_np = np.array(self.scholar_vectors, dtype=np.float32)
+                
+                # 创建新索引
+                if has_gpu:
+                    # 使用GPU索引
+                    res = faiss.StandardGpuResources()
+                    self.scholar_index = faiss.GpuIndexFlatL2(res, dimension)
+                    self.scholar_index.add(scholar_vectors_np)
+                    # 转换回CPU索引以保存
+                    self.scholar_index = faiss.index_gpu_to_cpu(self.scholar_index)
+                else:
+                    # 使用CPU索引
+                    self.scholar_index = faiss.IndexFlatL2(dimension)
+                    self.scholar_index.add(scholar_vectors_np)
+                
+                # 保存索引
+                faiss.write_index(self.scholar_index, r'D:\hjf\academic-recommendation-system\embedded_data\scholar_index.faiss')
+                print(f"Updated scholar index with {self.scholar_index.ntotal} vectors")
+        finally:
+            # 关闭连接
+            if self.conn:
+                try:
+                    self.conn.close()
+                    print("Database connection closed")
+                except Exception as e:
+                    print(f"Error closing database connection: {e}")
+            print("Scholar vector computation completed")
     def update_scholar_llm_explain(self, scholar_id, llm_explain):
         """更新学者的LLM解释"""
         try:
@@ -537,57 +611,73 @@ class PaperProcessor:
             print(f"Error updating scholar LLM explain: {e}")
             return False
     
-    def process(self):
+    def process(self, build_index=False):
         """主处理流程"""
         print("Starting paper processing...")
         
-        # 连接数据库
-        self.connect_db()
-        
-        # 读取Excel并批量处理
-        batch = []
-        total = 0
-        
-        # 获取总行数用于进度条
-        wb = openpyxl.load_workbook(self.excel_path)
-        sheet = wb.active
-        total_rows = sheet.max_row - 1  # 减去表头
-        
-        print(f"Total papers to process: {total_rows}")
-        
-        # 使用进度条
-        with tqdm(total=total_rows, desc="Processing papers") as pbar:
-            for item in self.read_excel():
-                batch.append(item)
-                total += 1
-                self.processed_count += 1
-                
-                # 更新进度条
-                pbar.update(1)
-                
-                # 达到batch size时处理
-                if len(batch) >= self.batch_size:
-                    self.process_batch(batch)
-                    batch = []
-                
-                # 检查点
-                if self.processed_count % self.checkpoint_interval == 0:
-                    print(f"Checkpoint reached: {self.processed_count} papers processed")
-                    # 保存中间状态
-                    self._save_checkpoint()
-        
-        # 处理剩余批次
-        if batch:
-            print(f"Processing final batch...")
-            self.process_batch(batch)
-        
-        # 构建FAISS索引
-        print("Building FAISS indexes...")
-        self.build_faiss_indexes()
-        
-        # 关闭连接
-        self.conn.close()
-        print(f"Processing completed. Total papers: {total}")
+        try:
+            # 连接数据库
+            self.connect_db()
+            
+            # 读取Excel并批量处理
+            batch = []
+            total = 0
+            
+            # 获取总行数用于进度条
+            wb = openpyxl.load_workbook(self.excel_path)
+            sheet = wb.active
+            total_rows = sheet.max_row - 1  # 减去表头
+            
+            print(f"Total papers to process: {total_rows}")
+            
+            # 使用进度条
+            with tqdm(total=total_rows, desc="Processing papers") as pbar:
+                for item in self.read_excel():
+                    batch.append(item)
+                    total += 1
+                    self.processed_count += 1
+                    
+                    # 更新进度条
+                    pbar.update(1)
+                    
+                    # 达到batch size时处理
+                    if len(batch) >= self.batch_size:
+                        self.process_batch(batch)
+                        batch = []
+                    
+                    # 检查点
+                    if self.processed_count % self.checkpoint_interval == 0:
+                        print(f"Checkpoint reached: {self.processed_count} papers processed")
+                        # 保存中间状态
+                        self._save_checkpoint()
+            
+            # 处理剩余批次
+            if batch:
+                print(f"Processing final batch...")
+                self.process_batch(batch)
+            
+            # 构建FAISS索引（可选）
+            if build_index:
+                print("Building FAISS indexes...")
+                self.build_faiss_indexes()
+            else:
+                print("Skipping index building (can be done later with build_indexes_from_npy())")
+        finally:
+            # 关闭连接
+            if self.conn:
+                try:
+                    self.conn.close()
+                    print("Database connection closed")
+                except Exception as e:
+                    print(f"Error closing database connection: {e}")
+            
+            # 关闭OpenAI客户端
+            try:
+                close_client()
+            except Exception as e:
+                print(f"Error closing OpenAI client: {e}")
+            
+            print(f"Processing completed. Total papers: {total}")
     
     def _save_checkpoint(self):
         """保存检查点"""
@@ -597,6 +687,50 @@ class PaperProcessor:
             print(f"Checkpoint saved: {self.processed_count} papers processed")
         
         # 可以在这里添加更多检查点信息，比如保存已处理的行号等
+    
+    def save_vectors_to_npy(self, vectors):
+        """将向量保存到npy文件（追加模式）"""
+        import os
+        
+        # 确保目录存在
+        vectors_dir = os.path.dirname(self.vectors_file)
+        if vectors_dir and not os.path.exists(vectors_dir):
+            os.makedirs(vectors_dir, exist_ok=True)
+            print(f"Created directory: {vectors_dir}")
+        
+        try:
+            # 转换为numpy数组
+            vectors_np = np.array(vectors, dtype=np.float32)
+            
+            # 检查文件是否存在
+            if os.path.exists(self.vectors_file):
+                # 加载现有向量
+                existing_vectors = np.load(self.vectors_file)
+                # 追加新向量
+                combined_vectors = np.vstack([existing_vectors, vectors_np])
+                # 保存
+                np.save(self.vectors_file, combined_vectors)
+                print(f"Appended {len(vectors_np)} vectors to {self.vectors_file}")
+            else:
+                # 新文件
+                np.save(self.vectors_file, vectors_np)
+                print(f"Saved {len(vectors_np)} vectors to {self.vectors_file}")
+        except Exception as e:
+            print(f"Error saving vectors to npy file: {e}")
+    
+    def load_vectors_from_npy(self):
+        """从npy文件加载向量"""
+        try:
+            if os.path.exists(self.vectors_file):
+                vectors = np.load(self.vectors_file)
+                print(f"Loaded {len(vectors)} vectors from {self.vectors_file}")
+                return vectors.tolist()
+            else:
+                print(f"Vectors file not found: {self.vectors_file}")
+                return []
+        except Exception as e:
+            print(f"Error loading vectors from npy file: {e}")
+            return []
 
 
 if __name__ == "__main__":
@@ -616,7 +750,26 @@ if __name__ == "__main__":
         print("Please install with: pip install " + ' '.join(missing))
         sys.exit(1)
     
-    # 运行处理
-    excel_path = r"D:\hjf\academic-recommendation-system\backend\data\2000-2024论文数据.xlsx"
-    processor = PaperProcessor(excel_path, batch_size=10, checkpoint_interval=10000)
-    processor.process()
+    # 解析命令行参数
+    import argparse
+    parser = argparse.ArgumentParser(description='论文数据处理工具')
+    parser.add_argument('--excel', type=str, default=r"D:\hjf\academic-recommendation-system\backend\data\2000-2024论文数据.xlsx", help='Excel文件路径')
+    parser.add_argument('--mode', type=str, choices=['process', 'build_index', 'compute_scholar_vectors'], default='process', help='操作模式：process（处理数据）、build_index（构建索引）或compute_scholar_vectors（计算学者向量）')
+    parser.add_argument('--build-index', action='store_true', help='处理数据时是否同时构建索引')
+    parser.add_argument('--batch-size', type=int, default=10, help='批处理大小')
+    parser.add_argument('--checkpoint-interval', type=int, default=10000, help='检查点间隔')
+    
+    args = parser.parse_args()
+    
+    if args.mode == 'process':
+        # 运行处理
+        processor = PaperProcessor(args.excel, batch_size=args.batch_size, checkpoint_interval=args.checkpoint_interval)
+        processor.process(build_index=args.build_index)
+    elif args.mode == 'build_index':
+        # 只构建索引
+        processor = PaperProcessor(args.excel)  # excel_path 在这里不重要
+        processor.build_indexes_from_npy()
+    elif args.mode == 'compute_scholar_vectors':
+        # 只计算学者向量
+        processor = PaperProcessor(args.excel)  # excel_path 在这里不重要
+        processor.compute_scholar_vectors_from_db()
