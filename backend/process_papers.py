@@ -537,12 +537,20 @@ class PaperProcessor:
             self.scholar_vectors = []
             self.scholar_papers = {}
             
+            # 从npy文件加载所有向量（只加载一次）
+            all_vectors = self.load_vectors_from_npy()
+            if not all_vectors:
+                print("No vectors available in npy file")
+                return
+            
             # 查询所有学者
             self.cursor.execute("SELECT scholar_id FROM scholars")
             scholars = self.cursor.fetchall()
             
+            print(f"Found {len(scholars)} scholars to process")
+            
             # 为每个学者查询其论文向量
-            for (scholar_id,) in scholars:
+            for idx, (scholar_id,) in enumerate(scholars, 1):
                 # 查询学者的所有论文
                 self.cursor.execute(
                     "SELECT p.vector_id FROM papers p JOIN paper_authors pa ON p.paper_id = pa.paper_id WHERE pa.scholar_id = ?",
@@ -552,18 +560,19 @@ class PaperProcessor:
                 
                 # 如果学者有论文
                 if paper_vector_ids:
-                    # 从npy文件加载所有向量
-                    all_vectors = self.load_vectors_from_npy()
-                    if all_vectors:
-                        # 提取学者的论文向量
-                        scholar_vectors = []
-                        for vector_id in paper_vector_ids:
-                            if 0 <= vector_id < len(all_vectors):
-                                scholar_vectors.append(all_vectors[vector_id])
-                        
-                        # 计算平均向量
-                        if scholar_vectors:
-                            self.scholar_papers[scholar_id] = scholar_vectors
+                    # 提取学者的论文向量
+                    scholar_vectors = []
+                    for vector_id in paper_vector_ids:
+                        if 0 <= vector_id < len(all_vectors):
+                            scholar_vectors.append(all_vectors[vector_id])
+                    
+                    # 计算平均向量
+                    if scholar_vectors:
+                        self.scholar_papers[scholar_id] = scholar_vectors
+                
+                # 显示进度
+                if idx % 100 == 0:
+                    print(f"Processed {idx}/{len(scholars)} scholars...")
             
             # 计算学者向量
             self._compute_scholar_vectors()
