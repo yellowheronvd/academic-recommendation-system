@@ -9,8 +9,10 @@ backend/*.idea/*
 backend/output/*
 test/*
 *.DS_Store
+backend/batch_output/*
 *.db
 *.faiss
+*.npy
 
 
 # Added by setup script
