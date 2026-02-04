@@ -9,11 +9,10 @@ backend/*.idea/*
 backend/output/*
 test/*
 *.DS_Store
-backend/batch_output/*
 *.db
 *.faiss
 *.npy
-
+*.ipynb
 
 # Added by setup script
 .env
