@@ -68,7 +68,7 @@ def author_search(
         def search_similar_authors(scholar_id: str, top_k: int = 10):
             """搜索与指定学者相似的其他学者并返回学者详情"""
             # 首先获取目标学者的向量ID
-            scholar_id = 'scholar_' + scholar_id 
+            scholar_id = 'scholar_' + scholar_id # 确保scholar_id格式正确
             author_int = resolve_scholar_to_author_int(db, scholar_id)
             if author_int is None:
                 raise ValueError(f"无法找到学者: {scholar_id}")
@@ -88,6 +88,7 @@ def author_search(
                     s.name,
                     s.department,
                     s.paper_count,
+                    s.llm_explain,
                     va.distance
                   FROM vec_authors va
                   LEFT JOIN scholars s ON s.vector_id = va.author_id
@@ -118,11 +119,12 @@ def author_search(
             print(f"\n与学者 {scholar_id} 相似的学者搜索结果:")
             print("=" * 80)
             for i, row in enumerate(search_results):
-                scholar_id_result, name, department, paper_count, distance = row
+                scholar_id_result, name, department, paper_count, llm_explain, distance = row
                 print(f"{i+1}. 学者ID: {scholar_id_result[8:]}")  # 去掉'scholar_'前缀
                 print(f"   姓名: {name}")
                 print(f"   部门: {department}")
                 print(f"   论文数量: {paper_count}")
+                print(f"   LLM 概括: {llm_explain}")
                 print(f"   距离: {distance}")
                 print("-" * 80)
         
