@@ -1,0 +1,557 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI Assistant - Author Results</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background-color: #f5f7fa;
+            color: #333;
+            height: 100vh;
+            display: flex;
+        }
+        .left-panel {
+            width: 50%;
+            padding: 24px;
+            overflow-y: auto; /* 添加垂直滚动 */
+            background-color: #ffffff;
+            border-right: 1px solid #eee;
+            display: flex;
+            flex-direction: column;
+            max-height: 100vh; /* 限制最大高度 */
+        }
+        .right-panel {
+            width: 50%;
+            display: flex;
+            flex-direction: column;
+            background-color: #ffffff;
+        }
+        .query-expansion {
+            font-weight: 600;
+            color: #2c3e50;
+            margin-bottom: 12px;
+            font-size: 14px;
+        }
+        .query-original {
+            font-style: italic;
+            color: #555;
+            margin-bottom: 20px;
+            font-size: 13px;
+        }
+        .author-results-title {
+            font-weight: 600;
+            color: #2c3e50;
+            margin-bottom: 15px;
+            font-size: 16px;
+        }
+        .author-item {
+            cursor: pointer;
+            padding: 16px;
+            border-radius: 10px;
+            margin-bottom: 12px;
+            background-color: #f8f9fa;
+            border: 1px solid #e9ecef;
+            transition: all 0.2s ease;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.05);
+        }
+        .author-item:hover {
+            background-color: #e9ecef;
+            transform: translateX(2px);
+        }
+        .author-item:active {
+            transform: translateX(3px);
+        }
+        .author-name {
+            font-weight: 500;
+            color: #2c3e50;
+            font-size: 15px;
+        }
+        .author-details {
+            color: #666;
+            font-size: 12px;
+            margin-top: 4px;
+        }
+        .author-count {
+            background-color: #e3f2fd;
+            color: #1a73e8;
+            padding: 2px 8px;
+            border-radius: 12px;
+            font-size: 13px;
+        }
+        .author-papers {
+            padding: 0 0 0 16px;
+            margin-top: 4px; /* 增加上边距以改善间距 */
+            max-height: 0;
+            overflow: hidden;
+            transition: max-height 0.3s ease, padding 0.3s ease;
+            border-left: 2px solid #e0e0e0;
+            border-radius: 0 0 8px 8px; /* 圆角底部 */
+            margin-bottom: 12px; /* 下边距确保与其他作者项之间有足够空间 */
+        }
+        .paper-item {
+            padding: 12px 10px;
+            background-color: #f0f4f8;
+            border-radius: 8px;
+            margin-bottom: 8px;
+            font-size: 13px;
+            line-height: 1.4;
+            border: 1px solid #e0e0e0;
+            transition: all 0.2s;
+        }
+        .paper-item:hover {
+            background-color: #e3f2fd;
+            transform: translateX(2px);
+        }
+        .paper-title {
+            font-weight: 600;
+            color: #1a73e8;
+            margin-bottom: 4px;
+        }
+        .paper-desc {
+            color: #555;
+            font-size: 13px;
+        }
+        .author-bio {
+            padding: 12px 10px;
+            background-color: #f9f9f9;
+            border-radius: 8px;
+            margin-bottom: 8px;
+            font-size: 13px;
+            line-height: 1.4;
+            border: 1px solid #e0e0e0;
+            border-left: 3px solid #4361ee;
+        }
+        .bio-title {
+            font-weight: 600;
+            color: #2c3e50;
+            margin-bottom: 4px;
+            font-size: 14px;
+        }
+        .bio-content {
+            color: #555;
+            font-size: 13px;
+        }
+        .chat-container {
+            flex: 1;
+            padding: 24px;
+            overflow-y: auto;
+            display: flex;
+            flex-direction: column;
+            gap: 18px;
+        }
+        .message {
+            padding: 16px 20px;
+            border-radius: 18px;
+            max-width: 85%;
+            word-wrap: break-word;
+            position: relative;
+        }
+        .user-message {
+            background-color: #e3f2fd;
+            margin-left: auto;
+            border: 1px solid #bbdefb;
+        }
+        .assistant-message {
+            background-color: #f5f5f5;
+            margin-right: auto;
+            border: 1px solid #e0e0e0;
+        }
+        .input-area {
+            padding: 20px;
+            border-top: 1px solid #eee;
+            background-color: white;
+            display: flex;
+            gap: 15px;
+        }
+        .input-area input {
+            flex: 1;
+            padding: 14px 20px;
+            border: 1px solid #ddd;
+            border-radius: 28px;
+            font-size: 15px;
+            outline: none;
+            transition: all 0.2s;
+        }
+        .input-area input:focus {
+            border-color: #4361ee;
+            box-shadow: 0 0 0 3px rgba(67, 97, 238, 0.1);
+        }
+        .input-area button {
+            padding: 0 28px;
+            background-color: #4361ee;
+            color: white;
+            border: none;
+            border-radius: 28px;
+            cursor: pointer;
+            font-weight: 500;
+            font-size: 15px;
+            transition: all 0.2s;
+        }
+        .input-area button:hover {
+            background-color: #3a56d1;
+        }
+        .model-info {
+            text-align: center;
+            padding: 12px 0;
+            color: #757575;
+            font-size: 13px;
+            border-top: 1px solid #eee;
+        }
+        .paper-count {
+            font-size: 13px;
+            color: #555;
+        }
+        
+        /* 新增样式：确保左侧滚动区域正确工作 */
+        .authors-container {
+            flex: 1;
+            overflow-y: auto;
+            padding-right: 8px;
+        }
+        
+        /* 滚动条样式 */
+        .left-panel::-webkit-scrollbar {
+            width: 8px;
+        }
+        
+        .left-panel::-webkit-scrollbar-track {
+            background: #f1f1f1;
+            border-radius: 4px;
+        }
+        
+        .left-panel::-webkit-scrollbar-thumb {
+            background: #c1c1c1;
+            border-radius: 4px;
+        }
+        
+        .left-panel::-webkit-scrollbar-thumb:hover {
+            background: #a8a8a8;
+        }
+    </style>
+</head>
+<body>
+    <div class="left-panel">
+        <div class="query-expansion">Query Expansion</div>
+        <div class="query-original">Original query: "人工智能的应用"</div>
+        <div class="author-results-title">Author Results</div>
+        
+        <!-- 包装作者列表项在一个容器中 -->
+        <div class="authors-container">
+            <div class="author-item" onclick="toggleAuthor(this)">
+                <div>
+                    <span class="author-name">闵超</span><br>
+                    <span class="author-details">学工号: 2021001 | 院系: 信息管理学院</span>
+                </div>
+                <span class="author-count">3 papers</span>
+            </div>
+            <div class="author-papers">
+                <div class="author-bio">
+                    <div class="bio-title">作者简介</div>
+                    <div class="bio-content">闵超教授主要从事自然语言处理、机器学习等领域的研究工作，发表高水平学术论文多篇，主持国家自然科学基金等多个科研项目。</div>
+                </div>
+                <div class="paper-item">
+                    <div class="paper-title">Advancements in NLP</div>
+                    <div class="paper-desc">Recent developments in natural language processing techniques have significantly improved model accuracy and efficiency in understanding human language.</div>
+                </div>
+                <div class="paper-item">
+                    <div class="paper-title">Deep Learning for Medical Diagnosis</div>
+                    <div class="paper-desc">This paper explores the application of deep learning models in medical image analysis, achieving 95% accuracy in early disease detection.</div>
+                </div>
+                <div class="paper-item">
+                    <div class="paper-title">AI in Healthcare</div>
+                    <div class="paper-desc">Novel approaches to integrating artificial intelligence in clinical decision support systems.</div>
+                </div>
+            </div>
+            
+            <div class="author-item" onclick="toggleAuthor(this)">
+                <div>
+                    <span class="author-name">熊宇宸</span><br>
+                    <span class="author-details">学工号: 2021002 | 院系: 计算机科学学院</span>
+                </div>
+                <span class="author-count">2 papers</span>
+            </div>
+            <div class="author-papers">
+                <div class="author-bio">
+                    <div class="bio-title">作者简介</div>
+                    <div class="bio-content">熊宇宸博士专注于医疗诊断领域的人工智能应用研究，在深度学习模型优化方面有深入的研究成果。</div>
+                </div>
+                <div class="paper-item">
+                    <div class="paper-title">Deep Learning for Medical Diagnosis</div>
+                    <div class="paper-desc">This paper explores the application of deep learning models in medical image analysis, achieving 95% accuracy in early disease detection.</div>
+                </div>
+                <div class="paper-item">
+                    <div class="paper-title">AI-Driven Drug Discovery</div>
+                    <div class="paper-desc">Application of neural networks in accelerating pharmaceutical research and development.</div>
+                </div>
+            </div>
+            
+            <div class="author-item" onclick="toggleAuthor(this)">
+                <div>
+                    <span class="author-name">李子冉</span><br>
+                    <span class="author-details">学工号: 2021003 | 院系: 数据科学学院</span>
+                </div>
+                <span class="author-count">4 papers</span>
+            </div>
+            <div class="author-papers">
+                <div class="author-bio">
+                    <div class="bio-title">作者简介</div>
+                    <div class="bio-content">李子冉研究员关注NLP、气候建模及AI伦理等交叉领域，致力于推动负责任的人工智能发展。</div>
+                </div>
+                <div class="paper-item">
+                    <div class="paper-title">Advancements in NLP</div>
+                    <div class="paper-desc">Recent developments in natural language processing techniques have significantly improved model accuracy and efficiency in understanding human language.</div>
+                </div>
+                <div class="paper-item">
+                    <div class="paper-title">Deep Learning for Medical Diagnosis</div>
+                    <div class="paper-desc">This paper explores the application of deep learning models in medical image analysis, achieving 95% accuracy in early disease detection.</div>
+                </div>
+                <div class="paper-item">
+                    <div class="paper-title">AI in Climate Modeling</div>
+                    <div class="paper-desc">Machine learning applications for predicting climate patterns and environmental changes.</div>
+                </div>
+                <div class="paper-item">
+                    <div class="paper-title">Ethics in AI Development</div>
+                    <div class="paper-desc">Framework for responsible development and deployment of artificial intelligence systems.</div>
+                </div>
+            </div>
+            
+            <div class="author-item" onclick="toggleAuthor(this)">
+                <div>
+                    <span class="author-name">孟昭轩</span><br>
+                    <span class="author-details">学工号: 2021004 | 院系: 人工智能学院</span>
+                </div>
+                <span class="author-count">5 papers</span>
+            </div>
+            <div class="author-papers">
+                <div class="author-bio">
+                    <div class="bio-title">作者简介</div>
+                    <div class="bio-content">孟昭轩教授在计算机视觉、量子计算与AI融合等领域有突出贡献，主持多项国家级科研项目。</div>
+                </div>
+                <div class="paper-item">
+                    <div class="paper-title">Computer Vision Applications</div>
+                    <div class="paper-desc">Exploring computer vision in autonomous vehicles and robotics.</div>
+                </div>
+                <div class="paper-item">
+                    <div class="paper-title">Neural Network Optimization</div>
+                    <div class="paper-desc">Methods for improving training efficiency and reducing computational costs.</div>
+                </div>
+                <div class="paper-item">
+                    <div class="paper-title">Quantum Computing in AI</div>
+                    <div class="paper-desc">Integration of quantum computing principles with machine learning algorithms.</div>
+                </div>
+                <div class="paper-item">
+                    <div class="paper-title">Federated Learning Systems</div>
+                    <div class="paper-desc">Privacy-preserving distributed machine learning approaches.</div>
+                </div>
+                <div class="paper-item">
+                    <div class="paper-title">Reinforcement Learning for Robotics</div>
+                    <div class="paper-desc">Advanced RL techniques for robotic control and navigation.</div>
+                </div>
+            </div>
+
+            <div class="author-item" onclick="toggleAuthor(this)">
+                <div>
+                    <span class="author-name">黄骏飞</span><br>
+                    <span class="author-details">学工号: 2021005 | 院系: 教育技术学院</span>
+                </div>
+                <span class="author-count">3 papers</span>
+            </div>
+            <div class="author-papers">
+                <div class="author-bio">
+                    <div class="bio-title">作者简介</div>
+                    <div class="bio-content">黄骏飞副教授专注于教育技术与人工智能结合的研究，探索个性化学习系统的构建与应用。</div>
+                </div>
+                <div class="paper-item">
+                    <div class="paper-title">Natural Language Understanding</div>
+                    <div class="paper-desc">Semantics and context analysis in modern NLP models.</div>
+                </div>
+                <div class="paper-item">
+                    <div class="paper-title">AI in Education</div>
+                    <div class="paper-desc">Personalized learning systems using artificial intelligence.</div>
+                </div>
+                <div class="paper-item">
+                    <div class="paper-title">Ethical AI Frameworks</div>
+                    <div class="paper-desc">Comprehensive guidelines for developing responsible AI systems.</div>
+                </div>
+            </div>
+
+            <div class="author-item" onclick="toggleAuthor(this)">
+                <div>
+                    <span class="author-name">路人甲</span><br>
+                    <span class="author-details">学工号: 2021006 | 院系: 信息管理学院</span>
+                </div>
+                <span class="author-count">6 papers</span>
+            </div>
+            <div class="author-papers">
+                <div class="author-bio">
+                    <div class="bio-title">作者简介</div>
+                    <div class="bio-content">路人甲研究员在生成对抗网络、迁移学习、可解释AI等多个前沿领域均有重要研究成果。</div>
+                </div>
+                <div class="paper-item">
+                    <div class="paper-title">Generative Adversarial Networks</div>
+                    <div class="paper-desc">Applications of GANs in image synthesis and data augmentation.</div>
+                </div>
+                <div class="paper-item">
+                    <div class="paper-title">Transfer Learning Techniques</div>
+                    <div class="paper-desc">Cross-domain knowledge transfer in deep learning models.</div>
+                </div>
+                <div class="paper-item">
+                    <div class="paper-title">Explainable AI Methods</div>
+                    <div class="paper-desc">Making black-box models interpretable for human users.</div>
+                </div>
+                <div class="paper-item">
+                    <div class="paper-title">Multi-modal Learning</div>
+                    <div class="paper-desc">Integrating visual, textual, and auditory information in ML models.</div>
+                </div>
+                <div class="paper-item">
+                    <div class="paper-title">Edge AI Implementation</div>
+                    <div class="paper-desc">Deploying AI models on resource-constrained devices.</div>
+                </div>
+                <div class="paper-item">
+                    <div class="paper-title">AI Safety Protocols</div>
+                    <div class="paper-desc">Ensuring robustness and safety in AI system deployments.</div>
+                </div>
+            </div>
+
+            <div class="author-item" onclick="toggleAuthor(this)">
+                <div>
+                    <span class="author-name">路人乙</span><br>
+                    <span class="author-details">学工号: 2021007 | 院系: 统计学院</span>
+                </div>
+                <span class="author-count">4 papers</span>
+            </div>
+            <div class="author-papers">
+                <div class="author-bio">
+                    <div class="bio-title">作者简介</div>
+                    <div class="bio-content">路人乙博士专注于时间序列分析、异常检测以及机器学习公平性等统计学与AI交叉领域研究。</div>
+                </div>
+                <div class="paper-item">
+                    <div class="paper-title">Time Series Analysis</div>
+                    <div class="paper-desc">Advanced forecasting methods using recurrent neural networks.</div>
+                </div>
+                <div class="paper-item">
+                    <div class="paper-title">Anomaly Detection Systems</div>
+                    <div class="paper-desc">Real-time identification of unusual patterns in data streams.</div>
+                </div>
+                <div class="paper-item">
+                    <div class="paper-title">Causal Inference in ML</div>
+                    <div class="paper-desc">Understanding cause-and-effect relationships in predictive models.</div>
+                </div>
+                <div class="paper-item">
+                    <div class="paper-title">Fairness in Machine Learning</div>
+                    <div class="paper-desc">Mitigating bias and ensuring equitable outcomes in AI systems.</div>
+                </div>
+            </div>
+        </div>
+    </div>
+    
+    <div class="right-panel">
+        <div class="chat-container">
+            <div class="message user-message">
+                人工智能的应用
+            </div>
+            <div class="message assistant-message">
+                Hello! 接下来我将为你总结返回的作者和论文的信息，请稍等片刻。
+            </div>
+        </div>
+        <div class="input-area">
+            <input type="text" id="messageInput" class="input-box" placeholder="Type your message...">
+            <button id="sendButton" class="send-button">Send</button>
+        </div>
+        <div class="model-info">
+            ℹ️ Model: STILab v2.1 | 信息管理学院闵超课题组 | academic-recommendation-system
+        </div>
+    </div>
+
+    <script>
+        function toggleAuthor(element) {
+            const authorPapers = element.nextElementSibling;
+            const isExpanded = authorPapers.style.maxHeight && authorPapers.style.maxHeight !== '0px';
+            
+            // 关闭所有其他展开的作者论文
+            document.querySelectorAll('.author-papers').forEach(papers => {
+                if (papers !== authorPapers && papers.style.maxHeight && papers.style.maxHeight !== '0px') {
+                    papers.style.maxHeight = '0';
+                    papers.style.padding = '0 0 0 16px';
+                }
+            });
+            
+            // 切换当前作者论文的高度
+            if (isExpanded) {
+                authorPapers.style.maxHeight = '0';
+                authorPapers.style.padding = '0 0 0 16px';
+            } else {
+                // 计算内容的实际高度
+                authorPapers.style.maxHeight = authorPapers.scrollHeight + 'px';
+                authorPapers.style.padding = '8px 0 8px 16px';
+                
+                // 确保展开的元素在视窗中可见
+                element.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+            }
+        }
+        
+        // 完善模拟发送消息功能
+        const sendButton = document.getElementById('sendButton');
+        const inputBox = document.getElementById('messageInput');
+        const chatContainer = document.querySelector('.chat-container');
+        
+        sendButton.addEventListener('click', sendMessage);
+        inputBox.addEventListener('keypress', function(e) {
+            if (e.key === 'Enter') {
+                sendMessage();
+            }
+        });
+        
+        function sendMessage() {
+            const message = inputBox.value.trim();
+            if (message) {
+                // 创建用户消息
+                const userMessage = document.createElement('div');
+                userMessage.className = 'message user-message';
+                userMessage.innerHTML = message;
+                
+                // 添加到聊天容器
+                chatContainer.appendChild(userMessage);
+                
+                // 清空输入框
+                inputBox.value = '';
+                
+                // 自动滚动到底部
+                chatContainer.scrollTop = chatContainer.scrollHeight;
+                
+                // 模拟AI响应
+                setTimeout(() => {
+                    const responses = [
+                        "Thank you for your query. I've processed your request and can provide relevant academic papers.",
+                        "I found several papers related to your query. Would you like me to recommend some specific authors?",
+                        "Based on your interest, I suggest looking into recent publications in this field.",
+                        "The search returned multiple results. Would you like to filter by a specific time period or topic?",
+                        "I can help you analyze the papers further. What specific aspect are you interested in?"
+                    ];
+                    
+                    const randomResponse = responses[Math.floor(Math.random() * responses.length)];
+                    
+                    const assistantMessage = document.createElement('div');
+                    assistantMessage.className = 'message assistant-message';
+                    assistantMessage.innerHTML = randomResponse;
+                    
+                    chatContainer.appendChild(assistantMessage);
+                    
+                    // 自动滚动到底部
+                    chatContainer.scrollTop = chatContainer.scrollHeight;
+                }, 500);
+            }
+        }
+    </script>
+</body>
+</html>

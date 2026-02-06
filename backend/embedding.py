@@ -65,8 +65,9 @@ def get_embedding(text: list[str]) -> dict:
 
 if __name__ == "__main__":
     # 测试
-    text = ['风急天高猿啸哀', '渚清沙白鸟飞回']
+    text = ['风急天高猿啸哀']
     result = get_embedding(text)
+    print(result)
     print("Embedding result:")
     for t, vec in result.items():
         print(f"Text: {t}")

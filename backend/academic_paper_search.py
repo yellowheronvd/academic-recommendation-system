@@ -2,7 +2,9 @@ import sqlite3
 import sqlite_vec
 import struct
 import time
-from typing import List, Optional, Tuple
+from typing import List, Tuple
+from query_expand import query_expand
+from embedding import get_embedding
 
 
 def serialize_f32(vector: List[float]) -> bytes:
@@ -12,8 +14,8 @@ def serialize_f32(vector: List[float]) -> bytes:
 
 def paper_search(
     db_path: str = r"D:\hjf\academic-recommendation-system\backend\data\papers.db",
-    query_vector: Optional[List[float]] = None,
-    top_k: int = 5,
+    query: str = None,
+    top_k: int = 100,
     test_mode: bool = True
 ) -> List[Tuple]:
     """
@@ -21,7 +23,7 @@ def paper_search(
     
     Args:
         db_path: SQLite 数据库路径
-        query_vector: 查询向量，如果为 None 则使用默认测试向量
+        query: 查询的问题
         top_k: 返回结果数量
         test_mode: 是否运行测试并打印结果
     
@@ -71,6 +73,8 @@ def paper_search(
             return results
         
         # 使用默认测试向量（如果未提供）
+        query_expanded = query_expand(query)
+        query_vector = get_embedding([query_expanded])[query_expanded]
         if query_vector is None:
             query_vector = [0.5] * 1024  # 示例查询向量
             print("传入向量为空，此时使用的是默认测试查询向量")

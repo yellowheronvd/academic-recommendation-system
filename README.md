@@ -47,6 +47,7 @@ academic_author_search.py：
     str,        # name          —— 学者姓名
     str,        # department    —— 所属院系/部门
     int,        # paper_count   —— 发表论文数量（整数）
+    text,       # llm_explain   —— 基于LLM的学者介绍（文本）
     float       # distance      —— 与查询向量的相似度距离（数值越小越相似）
     ]]
 

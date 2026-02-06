@@ -10,8 +10,9 @@ import os
 os.environ['HF_ENDPOINT'] = 'https://hf-mirror.com'
 
 from flask import Flask, render_template, request, jsonify
-from query_author import AuthorQuery
-from ollama_manage import llm_explain
+from academic_paper_search import paper_search
+from academic_author_search import author_search
+from llm_explain import llm_explain
 
 # 自定义JSON编码器，处理NumPy类型
 class NumpyJSONEncoder(json.JSONEncoder):
