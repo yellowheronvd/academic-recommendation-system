@@ -51,3 +51,50 @@ academic_author_search.py：
     float       # distance      —— 与查询向量的相似度距离（数值越小越相似）
     ]]
 
+academic_author_search_by_name.py：
+    def search_author_by_name(
+        db_path: str = r"D:\hjf\academic-recommendation-system\backend\data\papers.db",
+        author_name: str = '',
+        top_k: int = 5,
+        test_mode: bool = True
+    ) -> List[Tuple]:
+        """
+        使用作者名称进行模糊查找，返回相似学者
+        
+        Args:
+            db_path: SQLite 数据库路径
+            author_name: 作者名称（支持模糊匹配）
+            top_k: 返回结果数量
+            test_mode: 是否运行测试并打印结果
+        
+        Returns:
+            搜索结果列表，每个元素包含学者详情和距离
+        """
+    List[Tuple[
+    str,        # scholar_id    —— 学者唯一标识符（字符串，格式为 'scholar_'+学工号）
+    str,        # name          —— 学者姓名
+    str,        # department    —— 所属院系/部门
+    int,        # paper_count   —— 发表论文数量（整数）
+    text,       # llm_explain   —— 基于LLM的学者介绍（文本）
+    float       # distance      —— 与查询向量的相似度距离（数值越小越相似）
+    ]]
+
+author_rerank.py：
+    def author_rerank(
+        db_path: str,
+        paper_results: List[Tuple],
+        time_weight: float = 0.3,
+        relevance_weight: float = 0.5,
+        count_weight: float = 0.2,
+    ) -> List[Dict]:
+    Args:
+        db_path: SQLite 数据库路径
+        paper_results: paper_search 返回的结果列表
+        time_weight: 时效性权重
+        relevance_weight: 相关性权重
+        count_weight: 论文数量权重
+    
+    Returns:
+        重排后的作者列表，包含详细的评分信息
+
+

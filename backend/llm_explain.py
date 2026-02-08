@@ -28,7 +28,7 @@ def llm_explain(query, info, rank, user_call: bool = False):
     if user_call:
         response = Generation.call(
             api_key = os.getenv("result_explanation_API_KEY"),
-            model="qwen-plus",
+            model="qwen3-max",
             messages=[{'role': 'user', 'content': prompt.format(query=query, info=titles)}],
             result_format="message",
             )

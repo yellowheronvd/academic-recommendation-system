@@ -137,6 +137,6 @@ def author_search(
 
 # 测试函数
 if __name__ == "__main__":
-    search_results = author_search(scholar_id='2212005', top_k=5)
+    search_results = author_search(scholar_id='2212005', top_k=10)
     print(type(search_results))
     print(f"找到 {len(search_results)} 个相似学者")
