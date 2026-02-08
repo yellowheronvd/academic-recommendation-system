@@ -83,6 +83,7 @@ author_rerank.py：
     def author_rerank(
         db_path: str,
         paper_results: List[Tuple],
+        original_query: str = None,
         time_weight: float = 0.3,
         relevance_weight: float = 0.5,
         count_weight: float = 0.2,
@@ -90,6 +91,7 @@ author_rerank.py：
     Args:
         db_path: SQLite 数据库路径
         paper_results: paper_search 返回的结果列表
+        original_query: 原始查询字符串（expand前的query），用于text_rerank
         time_weight: 时效性权重
         relevance_weight: 相关性权重
         count_weight: 论文数量权重

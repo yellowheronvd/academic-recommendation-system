@@ -101,7 +101,7 @@ def paper_search(
                 print(f"Distance: {distance:.6f}")
                 print("-" * 80)
         
-        return search_results
+        return query_expanded,search_results
         
     finally:
         # 确保数据库连接关闭
@@ -109,6 +109,6 @@ def paper_search(
 
 # 测试函数
 if __name__ == "__main__":
-    search_results = paper_search()
+    query_expanded,search_results = paper_search()
     print(f"结果类型: {type(search_results)}")
     print(f"结果数量: {len(search_results)}")
