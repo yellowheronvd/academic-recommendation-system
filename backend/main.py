@@ -27,7 +27,7 @@ class AgentState(TypedDict):
     # 消息历史：存储用户和系统的对话,用于短期记忆和多轮对话
     messages: List
     # 用户原始输入
-    user_query: str
+    user_query: Optional[str]
     # 路由决策结果：'field_search', 'name_search', 'need_clarification'
     route_decision: Optional[str]
     # 追问澄清的问题（如果需要）
@@ -35,9 +35,9 @@ class AgentState(TypedDict):
     # 从检索模块获取的原始教师列表
     retrieved_professors: List[dict]
     # 当前对话轮次或步骤
-    current_step: str
+    current_step: Optional[str]
     # 标记是否需要重新检索 (例如用户说"换一个方向")
-    need_reretrieve: bool
+    need_reretrieve: Optional[bool]
     # 查询扩展结果
     query_expansion: Optional[str]
     # 原始查询
@@ -49,7 +49,13 @@ class AgentState(TypedDict):
     # 从路由节点提取的作者姓名
     name: Optional[str]
      # 从路由节点提取的作者学工号
-    ID: Optional[str]
+    id: Optional[str]
+    # 是否需要作者选择
+    need_author_selection: Optional[bool]
+    # 作者候选列表
+    author_candidates: List[dict]
+    # 用户选择的作者索引
+    selected_author_index: Optional[int]
 
 from typing import Dict
 #qwen-flash速度更快,用于判断用户是否需要澄清
@@ -191,9 +197,24 @@ def route_node(state: AgentState) -> Dict:
         }
         return result
     res = parse_text(response.output.choices[0].message.content)
-    params = res.get('tool_call')[0].get('arguments')
-    decision = res.get('tool_call')[0].get('name')
+    try:
+        params = res.get('tool_call')[0].get('arguments')
+    except:
+        params = {}
     
+    if 'name_search' in str(res):
+        decision = 'name_search'
+    elif 'ID_search' in str(res):
+        decision = 'ID_search'
+    elif 'field_search' in str(res):
+        decision = 'field_search'
+    elif 'need_clarification' in str(res):
+        decision = 'need_clarification'
+    else:
+        try:
+            decision = res.get('tool_call')[0].get('name')
+        except:
+            decision = res.get('content')
     
     # 初始化或更新聊天历史
     chat_history = state.get('chat_history', [])
@@ -260,9 +281,14 @@ def clarification_node(state: AgentState) -> Dict:
         clarification_response = llm2.invoke([clarification_system, clarification_human])
         clarification_question = clarification_response.content.strip()
     
+    # 更新聊天历史
+    chat_history = state.get('chat_history', [])
+    chat_history.append({"role": "assistant", "content": clarification_question})
+
     return {
         "clarification_question": clarification_question,
-        "current_step": "awaiting_clarification"
+        "current_step": "awaiting_clarification",
+        "chat_history": chat_history
     }
 
 @traceable(run_type="tool", name="Field Search Node")
@@ -337,8 +363,6 @@ def name_search_node(state: AgentState) -> Dict:
         "current_step": "name_retrieved"
     }
     """
-    # 从状态中获取查询信息
-    query = state.get('original_query', '')
     
     # 获取从route_node提取的参数
     name = state.get('name', '')
@@ -346,15 +370,19 @@ def name_search_node(state: AgentState) -> Dict:
     # 数据库路径
     db_path = r"D:\hjf\academic-recommendation-system\backend\data\papers.db"
     
-    # 简单处理：从查询中提取学者ID（假设查询中包含学者ID）
-    import re
-    scholar_id_match = re.search(r'(\d+)', query)
-    scholar_id = scholar_id_match.group(1) if scholar_id_match else None
-    
     # 调用外部author_search函数获取作者结果
-    author_results = search_author_by_name(db_path=db_path, author_name=name, top_k=10, test_mode=False)
+    search_result = search_author_by_name(db_path=db_path, author_name=name, top_k=10, test_mode=False)
+    
+    # 检查是否需要用户选择
+    if search_result["need_selection"]:
+        return {
+            "need_author_selection": True,
+            "author_candidates": search_result["candidates"],
+            "current_step": "awaiting_author_selection"
+        }
     
     # 检查是否检索失败
+    author_results = search_result["results"]
     if not author_results:
         return {
             "retrieval_failure": True,
@@ -395,6 +423,68 @@ def name_search_node(state: AgentState) -> Dict:
         "current_step": "name_retrieved"
     }
 
+@traceable(run_type="tool", name="Author Selection Node")
+def author_selection_node(state: AgentState) -> Dict:
+    """
+    作者选择节点：当遇到重名情况时，生成选择问题并处理用户选择。
+    选择有效后传递学工号给 id_search_node，选择无效时重新提示用户选择。
+    
+    返回示例：
+    {
+        "clarification_question": "找到多个同名学者，请选择您想了解的学者：\n1. 张三 - 计算机学院 - 论文数量：100\n2. 张三 - 电子工程学院 - 论文数量：80",
+        "current_step": "awaiting_author_selection"
+    }
+    """
+    # 检查是否已经有用户选择
+    last_message = state['messages'][-1].content if state['messages'] else ""
+    author_candidates = state.get('author_candidates', [])
+    
+    # 检查是否是用户的选择回复
+    if state.get('need_author_selection', False):
+        # 尝试解析用户输入的选择
+        import re
+        choice_match = re.search(r'(\d+)', last_message)
+        
+        if choice_match:
+            try:
+                choice = int(choice_match.group(1))
+                # 验证选择是否有效
+                if 1 <= choice <= len(author_candidates):
+                    selected_candidate = author_candidates[choice - 1]
+                    scholar_id = selected_candidate['scholar_id'].split('_')[1]  # 提取没有scholar_前缀的学工号
+                    
+                    # 传递学工号给id_search_node
+                    return {
+                        "ID": scholar_id,
+                        "need_author_selection": False,
+                        "current_step": "author_selected"
+                    }
+            except (ValueError, IndexError):
+                pass
+        
+        # 如果没有有效的选择，生成选择问题
+        candidates_list = ""
+        for candidate in author_candidates:
+            candidates_list += f"{candidate['index']}. {candidate['name']} - {candidate['department']} - 论文数量：{candidate['paper_count']}\n"
+        
+        clarification_question = f"找到多个同名学者，请输入序号选择您想了解的学者：\n{candidates_list}\n请输入数字序号（例如：1）"
+        
+        # 更新聊天历史
+        chat_history = state.get('chat_history', [])
+        chat_history.append({"role": "assistant", "content": clarification_question})
+        
+        # 结束工作流，等待用户输入选择
+        return {
+            "clarification_question": clarification_question,
+            "current_step": "awaiting_author_selection",
+            "need_author_selection": True
+        }
+    
+    # 默认返回
+    return {
+        "current_step": "author_selection_failed"
+    }
+
 @traceable(run_type="tool", name="ID Search Node")
 def id_search_node(state: AgentState) -> Dict:
     """
@@ -425,10 +515,17 @@ def id_search_node(state: AgentState) -> Dict:
     db_path = r"D:\hjf\academic-recommendation-system\backend\data\papers.db"
     
     # 调用外部author_search函数获取作者结果
-    author_results = author_search(db_path=db_path, scholar_id=scholar_id, top_k=10, test_mode=False)
-    
-    # 检查是否检索失败
-    if not author_results:
+    try:
+        author_results = author_search(db_path=db_path, scholar_id=scholar_id, top_k=10, test_mode=False)
+        
+        # 检查是否检索失败
+        if not author_results:
+            return {
+                "retrieval_failure": True,
+                "current_step": "retrieval_failed"
+            }
+    except ValueError:
+        # 捕获无法找到学者的异常
         return {
             "retrieval_failure": True,
             "current_step": "retrieval_failed"
@@ -553,12 +650,24 @@ def after_response_decision(state: AgentState) -> str:
     在生成回复后判断下一步：用户是否要求重新检索、继续追问澄清或结束对话。
     使用llm2（qwen-flash）进行意图识别，提供更稳健的判断。
     """
+    # 检查是否需要处理作者选择
+    if state.get('need_author_selection', False):
+        return "author_selection_node"
+    
     # 获取最新的用户消息
     messages = state.get('messages', [])
     if not messages:
         return END
     
     last_message = messages[-1]
+    
+    # 检查最后一条消息是否是用户输入（HumanMessage）
+    # 如果是系统回复（AIMessage），说明用户还没有输入新内容，应该结束当前工作流等待用户输入
+    from langchain_core.messages import HumanMessage
+    if not isinstance(last_message, HumanMessage):
+        return END
+    
+    # 提取用户输入内容
     if hasattr(last_message, 'content'):
         user_input = last_message.content
     else:
@@ -600,6 +709,7 @@ workflow.add_node("clarification_node", clarification_node)
 workflow.add_node("field_search_node", field_search_node)
 workflow.add_node("name_search_node", name_search_node)
 workflow.add_node("id_search_node", id_search_node)
+workflow.add_node("author_selection_node", author_selection_node)
 workflow.add_node("generate_response_node", generate_response_node)
 
 # 设置入口点：所有对话都从路由开始
@@ -618,18 +728,29 @@ workflow.add_conditional_edges(
     }
 )
 
-# 从澄清节点返回路由节点（以处理用户的澄清回答）
-workflow.add_edge("clarification_node", "route_node")
+# 从澄清节点结束工作流，等待用户输入
+workflow.add_edge("clarification_node", END)
+
+# 从作者选择节点到ID搜索节点或结束工作流
+workflow.add_conditional_edges(
+    "author_selection_node",
+    lambda state: "id_search_node" if not state.get("need_author_selection", False) and state.get("ID") else END,
+    {
+        "id_search_node": "id_search_node",
+        END: END
+    }
+)
 
 # 添加检索后的条件流程
 # 领域搜索总是到generate_response_node
 workflow.add_edge("field_search_node", "generate_response_node")
 
-# 姓名搜索和ID搜索需要根据是否检索失败来决定路径
+# 姓名搜索需要根据不同情况决定路径：需要选择、检索失败或成功
 workflow.add_conditional_edges(
     "name_search_node",
-    lambda state: "clarification_node" if state.get("retrieval_failure", False) else "generate_response_node",
+    lambda state: "author_selection_node" if state.get("need_author_selection", False) else ("clarification_node" if state.get("retrieval_failure", False) else "generate_response_node"),
     {
+        "author_selection_node": "author_selection_node",
         "clarification_node": "clarification_node",
         "generate_response_node": "generate_response_node"
     }

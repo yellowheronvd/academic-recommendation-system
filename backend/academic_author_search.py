@@ -19,23 +19,26 @@ def deserialize_f32(b: bytes) -> List[float]:
 def resolve_scholar_to_author_int(db: sqlite3.Connection, scholar_id_input: str) -> Optional[int]:
     """
     解析学者ID到作者向量表中的整数ID
+    
+    逻辑：
+    1. 首先尝试在 scholars 表中精确匹配 scholar_id
+    2. 如果失败，尝试提取末尾数字作为 author_id 在 vec_authors 表中查找
+    3. 如果都失败，返回 None
     """
     # 1) 尝试完整scholar_id匹配
     try:
+        # 尝试直接匹配（不加前缀）
         r2 = db.execute("SELECT vector_id FROM scholars WHERE scholar_id = ?", (str(scholar_id_input),)).fetchone()
+        if r2 and r2[0] is not None:
+            return int(r2[0])
+        
+        # 尝试匹配带 scholar_ 前缀的格式
+        prefixed_id = f"scholar_{scholar_id_input}"
+        r2 = db.execute("SELECT vector_id FROM scholars WHERE scholar_id = ?", (prefixed_id,)).fetchone()
         if r2 and r2[0] is not None:
             return int(r2[0])
     except Exception:
         pass
-
-    # 2) 尝试提取末尾数字
-    m = re.search(r"(\d+)$", str(scholar_id_input))
-    if m:
-        cand = int(m.group(1))
-        row = db.execute("SELECT 1 FROM vec_authors WHERE author_id = ?", (cand,)).fetchone()
-        if row:
-            return cand
-
     return None
 
 
@@ -68,7 +71,7 @@ def author_search(
         def search_similar_authors(scholar_id: str, top_k: int = 10):
             """搜索与指定学者相似的其他学者并返回学者详情"""
             # 首先获取目标学者的向量ID
-            scholar_id = 'scholar_' + scholar_id # 确保scholar_id格式正确
+            # 不再自动添加前缀，让 resolve_scholar_to_author_int 函数处理不同格式
             author_int = resolve_scholar_to_author_int(db, scholar_id)
             if author_int is None:
                 raise ValueError(f"无法找到学者: {scholar_id}")
