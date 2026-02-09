@@ -5,8 +5,6 @@ from langchain.chat_models import init_chat_model
 import os
 from langgraph.graph import StateGraph, END
 from langsmith import traceable
-from langsmith.wrappers import wrap_openai
-import json 
 import re
 from dashscope import Generation 
 from dotenv import load_dotenv 
@@ -61,29 +59,45 @@ from typing import Dict
 #qwen-flash速度更快,用于判断用户是否需要澄清
 #qwen-max用于生成对结果的总结概况
 #qwen-plus用于与用户对话
-llm1 = init_chat_model(
-    "qwen-plus",
-    model_provider="openai",
-    base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
-    api_key= os.getenv("agent_API_KEY"),
-    temperature=0.0
-)
 
-llm2 = init_chat_model(
-    "qwen-flash",
-    model_provider="openai",
-    base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
-    api_key= os.getenv("agent_API_KEY"),
-    temperature=0.0
-)
+# 初始化语言模型
+def initialize_llms():
+    global llm1, llm2, llm3
+    llm1 = init_chat_model(
+        "qwen-plus",
+        model_provider="openai",
+        base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
+        api_key= os.getenv("agent_API_KEY"),
+        temperature=0.0
+    )
 
-llm3 = init_chat_model(
-    "qwen-max",
-    model_provider="openai",
-    base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
-    api_key= os.getenv("result_explanation_API_KEY"),
-    temperature=0.0
-)
+    llm2 = init_chat_model(
+        "qwen-flash",
+        model_provider="openai",
+        base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
+        api_key= os.getenv("agent_API_KEY"),
+        temperature=0.0
+    )
+
+    llm3 = init_chat_model(
+        "qwen-max",
+        model_provider="openai",
+        base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
+        api_key= os.getenv("result_explanation_API_KEY"),
+        temperature=0.0
+    )
+
+# 确保语言模型已初始化
+def ensure_llms_initialized():
+    global llm1, llm2, llm3
+    if llm1 is None or llm2 is None or llm3 is None:
+        initialize_llms()
+
+# 初始初始化
+llm1 = None
+llm2 = None
+llm3 = None
+initialize_llms()
 
 @traceable(run_type="tool", name="Route Node")
 def route_node(state: AgentState) -> Dict:
@@ -98,17 +112,88 @@ def route_node(state: AgentState) -> Dict:
         "chat_history": [...]
     }
     """
-
+    # 提取 state['messages'] 中的所有人类消息
+    from langchain_core.messages import HumanMessage
+    human_messages = [msg.content for msg in state.get('messages', []) if isinstance(msg, HumanMessage)]
     
-    # 提取 state['messages'] 中的最新用户输入
-    last_message = state['messages'][-1].content if state['messages'] else state.get('user_query', "")
+    # 初始化 last_message
+    if human_messages:
+        last_message = human_messages[-1]
+    else:
+        last_message = state.get('user_query', "")
+    
+    # 检查是否需要处理作者选择
+    if state.get('need_author_selection', False):
+        # 检查最新的消息是否是数字（可能是作者选择）
+        import re
+        if re.fullmatch(r'\d+', last_message):
+            # 处理作者选择
+            try:
+                choice = int(last_message)
+                author_candidates = state.get('author_candidates', [])
+                if 1 <= choice <= len(author_candidates):
+                    selected_candidate = author_candidates[choice - 1]
+                    scholar_id = selected_candidate['scholar_id'].split('_')[1]  # 提取没有scholar_前缀的学工号
+                    
+                    # 传递学工号给id_search_node
+                    return {
+                        "route_decision": "ID_search",
+                        "ID": scholar_id,
+                        "need_author_selection": False,
+                        "current_step": "author_selected",
+                        "original_query": f"选择了{selected_candidate['name']} - {selected_candidate['department']}",
+                        "chat_history": state.get('chat_history', [])
+                    }
+            except (ValueError, IndexError):
+                pass
+        
+        # 如果不是数字选择，返回 author_selection_node
+        return {
+            "route_decision": "name_search",
+            "current_step": "routed_to_author_selection",
+            "original_query": last_message,
+            "chat_history": state.get('chat_history', [])
+        }
+    
+    # 检查最新的消息是否是数字（可能是作者选择）
+    import re
+    if re.fullmatch(r'\d+', last_message):
+        # 检查是否有作者候选列表
+        if state.get('author_candidates'):
+            # 如果是数字选择，直接处理作者选择
+            try:
+                choice = int(last_message)
+                author_candidates = state.get('author_candidates', [])
+                if 1 <= choice <= len(author_candidates):
+                    selected_candidate = author_candidates[choice - 1]
+                    scholar_id = selected_candidate['scholar_id'].split('_')[1]  # 提取没有scholar_前缀的学工号
+                    
+                    # 传递学工号给id_search_node
+                    return {
+                        "route_decision": "ID_search",
+                        "ID": scholar_id,
+                        "current_step": "author_selected",
+                        "original_query": f"选择了{selected_candidate['name']} - {selected_candidate['department']}",
+                        "chat_history": state.get('chat_history', [])
+                    }
+            except (ValueError, IndexError):
+                pass
+    
+    # 保存最新的用户输入用于查询扩展
+    latest_user_input = last_message
+    
+    # 如果有多条人类消息，将它们组合起来以保持对话连贯性
+    if len(human_messages) > 1:
+        # 只使用最近的两条人类消息，以避免上下文过长
+        context_messages = "\n".join([f"用户: {msg}" for msg in human_messages[-2:]])
+        last_message = f"{context_messages}\n\n最新用户输入: {last_message}"
     
     # 定义工具 
     tools = [
         { 
             "name": "field_search", 
             "description": "当用户提供明确的研究方向或领域关键词时使用此工具。", 
-            "parameters": {} 
+            "parameters": {}
         }, 
         {
             "name": "ID_search", 
@@ -140,7 +225,7 @@ def route_node(state: AgentState) -> Dict:
         }, 
         { 
             "name": "need_clarification", 
-            "description": "当你认为用户输入模糊或不明确时，需要进一步澄清具体需求时使用此工具。", 
+            "description": "当你明确认为用户输入模糊或不明确时，必须要进一步澄清具体需求时使用此工具。", 
             "parameters": {} 
         } 
     ] 
@@ -148,12 +233,12 @@ def route_node(state: AgentState) -> Dict:
     import json
     tools_string = json.dumps(tools,ensure_ascii=False) 
     
-    system_prompt = f"""你是一个专业的意图分析助手，负责分析用户寻找教授的需求。请分析用户输入的意图，并按以下规则分类：
+    system_prompt = f"""你是一个专业的意图分析助手，负责分析用户寻找学者的需求。请分析用户输入的意图，并按以下规则分类：
 
-    1. 如果用户明确提到了具体的教授姓名（如"张三"、"李某某老师"、"王xx教授"等），分类为 "name_search"
-    2. 如果用户输入的是学工号（如"MG1436029"、"0102002"、"DG0414018"等），分类为 "ID_search"
-    3. 如果用户描述了具体的研究方向或领域（如"机器学习"、"生物信息学"、"计算机视觉"等），分类为 "field_search"
-    4. 如果用户表达模糊、不具体，或者使用了宽泛的概念性词汇，容易导致学科偏差，或没有输入老师姓名，输入的姓名不完整，需要进一步澄清，分类为 "need_clarification"
+    1. 如果用户明确提到了具体的学者姓名（如"张三"、"李某某老师"、"王xx教授"等），注意历史人物姓名文学作者姓名等不属于学者姓名，分类为 "name_search"
+    2. 如果用户输入的是学工号（如"MG1436029"、"0102002"、"MF103301"、"DG0414018"等），分类为 "ID_search"
+    3. 如果用户描述了具体的研究方向或领域（如"机器学习"、"生物信息学"、"计算机视觉"等），或者偏差只是存在相近的一级学科下，不需要澄清，分类为 "field_search"
+    4. 如果用户表达模糊、不具体，或者使用了宽泛的概念性词汇，容易导致很大领域的学科偏差，或没有输入老师姓名，输入的姓名不完整，需要进一步澄清，分类为 "need_clarification"
 
     可选行动：
     - need_clarification: 需要追问澄清问题
@@ -224,7 +309,7 @@ def route_node(state: AgentState) -> Dict:
     return_value = {
         "route_decision": decision,
         "current_step": f"routed_to_{decision}",
-        "original_query": last_message,
+        "original_query": latest_user_input,
         "chat_history": chat_history
     }
     
@@ -248,7 +333,20 @@ def clarification_node(state: AgentState) -> Dict:
         "current_step": "awaiting_clarification"
     }
     """
-    last_message = state['messages'][-1].content if state['messages'] else state.get('user_query', "")
+    # 提取 state['messages'] 中的所有人类消息
+    from langchain_core.messages import HumanMessage
+    human_messages = [msg.content for msg in state.get('messages', []) if isinstance(msg, HumanMessage)]
+    
+    # 如果有人类消息，使用最新的一条；否则使用 user_query
+    if human_messages:
+        last_message = human_messages[-1]
+        # 如果有多条人类消息，将它们组合起来以保持对话连贯性
+        if len(human_messages) > 1:
+            # 只使用最近的两条人类消息，以避免上下文过长
+            context_messages = "\n".join([f"用户: {msg}" for msg in human_messages[-2:]])
+            last_message = f"{context_messages}\n\n最新用户输入: {last_message}"
+    else:
+        last_message = state.get('user_query', "")
     
     # 检查是否是检索失败的情况
     is_retrieval_failure = state.get('retrieval_failure', False)
@@ -264,6 +362,9 @@ def clarification_node(state: AgentState) -> Dict:
             # 姓名检索失败
             clarification_question = f"未找到姓名为{last_message}的学者信息，请确认姓名是否正确，或提供学者的学工号。"
     else:
+        # 确保语言模型已初始化
+        ensure_llms_initialized()
+        
         # 生成普通模糊查询的澄清问题
         clarification_system = SystemMessage(content="""
         你是一个专业的学术咨询助手。用户提出了一个比较模糊需求,需要查找的词汇可能有学科偏差,你需要生成一个具体的问题来帮助用户明确他们的需求。
@@ -284,11 +385,12 @@ def clarification_node(state: AgentState) -> Dict:
     # 更新聊天历史
     chat_history = state.get('chat_history', [])
     chat_history.append({"role": "assistant", "content": clarification_question})
-
+    
     return {
         "clarification_question": clarification_question,
         "current_step": "awaiting_clarification",
-        "chat_history": chat_history
+        "chat_history": chat_history,
+        "awaiting_input": True
     }
 
 @traceable(run_type="tool", name="Field Search Node")
@@ -342,7 +444,7 @@ def field_search_node(state: AgentState) -> Dict:
     
     return {
         "retrieved_professors": retrieved_professors,
-        "query_expanded": query_expanded,
+        "query_expansion": query_expanded,
         "author_details": author_details,
         "current_step": "field_retrieved"
     }
@@ -431,7 +533,7 @@ def author_selection_node(state: AgentState) -> Dict:
     
     返回示例：
     {
-        "clarification_question": "找到多个同名学者，请选择您想了解的学者：\n1. 张三 - 计算机学院 - 论文数量：100\n2. 张三 - 电子工程学院 - 论文数量：80",
+        "clarification_question": "找到多个同名学者，请选择您想了解的学者：\n张三 - 计算机学院 - 学工号：2020001 - 论文数量：100\n张三 - 电子工程学院 - 学工号：2020002 - 论文数量：80",
         "current_step": "awaiting_author_selection"
     }
     """
@@ -441,33 +543,34 @@ def author_selection_node(state: AgentState) -> Dict:
     
     # 检查是否是用户的选择回复
     if state.get('need_author_selection', False):
-        # 尝试解析用户输入的选择
+        # 尝试解析用户输入的学工号
         import re
-        choice_match = re.search(r'(\d+)', last_message)
+        # 提取学工号（假设学工号是数字或字母数字组合）
+        id_match = re.search(r'\b\w+\b', last_message)
         
-        if choice_match:
+        if id_match:
             try:
-                choice = int(choice_match.group(1))
-                # 验证选择是否有效
-                if 1 <= choice <= len(author_candidates):
-                    selected_candidate = author_candidates[choice - 1]
-                    scholar_id = selected_candidate['scholar_id'].split('_')[1]  # 提取没有scholar_前缀的学工号
-                    
-                    # 传递学工号给id_search_node
-                    return {
-                        "ID": scholar_id,
-                        "need_author_selection": False,
-                        "current_step": "author_selected"
-                    }
-            except (ValueError, IndexError):
+                input_id = id_match.group(0)
+                # 验证输入的学工号是否在候选列表中
+                for candidate in author_candidates:
+                    scholar_id = candidate['scholar_id'].split('_')[1]  # 提取没有scholar_前缀的学工号
+                    if input_id == scholar_id:
+                        # 传递学工号给id_search_node
+                        return {
+                            "ID": scholar_id,
+                            "need_author_selection": False,
+                            "current_step": "author_selected"
+                        }
+            except Exception:
                 pass
         
         # 如果没有有效的选择，生成选择问题
         candidates_list = ""
         for candidate in author_candidates:
-            candidates_list += f"{candidate['index']}. {candidate['name']} - {candidate['department']} - 论文数量：{candidate['paper_count']}\n"
+            scholar_id = candidate['scholar_id'].split('_')[1]  # 提取没有scholar_前缀的学工号
+            candidates_list += f"{candidate['name']} - {candidate['department']} - 学工号：{scholar_id} - 论文数量：{candidate['paper_count']}\n"
         
-        clarification_question = f"找到多个同名学者，请输入序号选择您想了解的学者：\n{candidates_list}\n请输入数字序号（例如：1）"
+        clarification_question = f"找到多个同名学者，请输入您想了解的学者的学工号：\n{candidates_list}\n请输入学工号（例如：2020001）"
         
         # 更新聊天历史
         chat_history = state.get('chat_history', [])
@@ -475,9 +578,11 @@ def author_selection_node(state: AgentState) -> Dict:
         
         # 结束工作流，等待用户输入选择
         return {
+            "route_decision": "ID_search",
             "clarification_question": clarification_question,
             "current_step": "awaiting_author_selection",
-            "need_author_selection": True
+            "need_author_selection": True,
+            "awaiting_input": True
         }
     
     # 默认返回
@@ -579,9 +684,27 @@ def generate_response_node(state: AgentState) -> Dict:
         "current_step": "response_generated"
     }
     """
+    # 确保语言模型已初始化
+    ensure_llms_initialized()
+    
     # 获取作者详细信息，只取前10个
     author_details = state.get('author_details', [])[:10]
-    original_query = state.get('original_query', '')
+    
+    # 提取 state['messages'] 中的所有人类消息
+    from langchain_core.messages import HumanMessage
+    human_messages = [msg.content for msg in state.get('messages', []) if isinstance(msg, HumanMessage)]
+    
+    # 如果有人类消息，使用最新的一条作为 original_query
+    # 如果有多条人类消息，将它们组合起来以保持对话连贯性
+    if human_messages:
+        original_query = human_messages[-1]
+        # 如果有多条人类消息，将它们组合起来以保持对话连贯性
+        if len(human_messages) > 1:
+            # 只使用最近的两条人类消息，以避免上下文过长
+            context_messages = "\n".join([f"用户: {msg}" for msg in human_messages[-2:]])
+            original_query = f"{context_messages}\n\n最新用户输入: {original_query}"
+    else:
+        original_query = state.get('original_query', '')
     
     # 构建作者信息字符串
     authors_info = ""
@@ -591,9 +714,23 @@ def generate_response_node(state: AgentState) -> Dict:
         authors_info += f"   院系: {author.get('department')}\n"
         authors_info += f"   论文数量: {author.get('total_paper_count')}\n"
         authors_info += f"   简介: {author.get('llm_explain', '暂无简介')}\n"
-        authors_info += f"   匹配度: {author.get('search_score', 0):.2f}\n\n"
+        authors_info += f"   匹配度: {author.get('search_score', 0):.2f}\n"
+        
+        # 添加相关论文信息
+        related_papers = author.get('related_papers', [])
+        if related_papers:
+            authors_info += f"   相关论文: {len(related_papers)}篇\n"
+            # 只展示前3篇最相关的论文
+            for j, paper in enumerate(related_papers[:3], 1):
+                authors_info += f"     {j}. {paper.get('title', '无标题')}\n"
+                authors_info += f"       期刊/会议: {paper.get('venue', '未知')}\n"
+                authors_info += f"       关键词: {paper.get('keywords', '无')}\n"
+                authors_info += f"       发表时间: {paper.get('publish_time', '未知')}\n"
+                authors_info += f"       相似度: {paper.get('similarity_score', 0):.2f}\n"
+        
+        authors_info += "\n"
     
-    expanded_query = state.get('expanded_query', '')
+    expanded_query = state.get('query_expansion', '')
 
     # 调用llm3生成总结
     summary_system = SystemMessage(content="""
@@ -633,8 +770,8 @@ def should_continue(state: AgentState) -> Literal["clarification_node", "field_s
     # 情况：根据路由决策决定路径
     decision = state.get('route_decision')
     if decision == "need_clarification":
-        # 需要澄清,结束当前工作流,等待用户输入
-        return END
+        # 需要澄清,跳转到澄清节点生成澄清问题
+        return "clarification_node"
     elif decision == "field_search":
         return "field_search_node"
     elif decision == "name_search":
@@ -662,7 +799,7 @@ def after_response_decision(state: AgentState) -> str:
     last_message = messages[-1]
     
     # 检查最后一条消息是否是用户输入（HumanMessage）
-    # 如果是系统回复（AIMessage），说明用户还没有输入新内容，应该结束当前工作流等待用户输入
+    # 如果最后一条消息不是用户输入，说明用户还没有回复，应该结束工作流等待用户输入
     from langchain_core.messages import HumanMessage
     if not isinstance(last_message, HumanMessage):
         return END
@@ -672,6 +809,9 @@ def after_response_decision(state: AgentState) -> str:
         user_input = last_message.content
     else:
         user_input = str(last_message)
+    
+    # 确保语言模型已初始化
+    ensure_llms_initialized()
     
     # 使用llm2进行意图识别
     intent_system = SystemMessage(content="""
