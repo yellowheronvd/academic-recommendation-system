@@ -113,7 +113,6 @@ def search_author_by_name(
             
             # 调用 author_search 函数
             search_results = author_search(
-                db_path=db_path,
                 scholar_id=scholar_id_num,
                 top_k=top_k,
                 test_mode=test_mode

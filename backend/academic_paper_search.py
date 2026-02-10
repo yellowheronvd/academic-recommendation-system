@@ -111,6 +111,6 @@ def paper_search(
 
 # 测试函数
 if __name__ == "__main__":
-    query_expanded,search_results = paper_search()
+    query_expanded,search_results = paper_search(query= '引文',  top_k=10 , test_mode=False)
     print(f"结果类型: {type(search_results)}")
     print(f"结果数量: {len(search_results)}")

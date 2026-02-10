@@ -17,8 +17,8 @@ def serialize_f32(vector: List[float]) -> bytes:
     return struct.pack("%sf" % len(vector), *vector)
 
 def author_rerank(
-    db_path: str,
-    paper_results: List[Tuple],
+    db_path: str = r"D:\hjf\academic-recommendation-system\backend\data\papers.db",
+    paper_results: List[Tuple] = None,
     original_query: str = None,
 ) -> List[Dict]:
     """

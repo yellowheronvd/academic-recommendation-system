@@ -75,7 +75,7 @@ def get_author_papers(db: sqlite3.Connection, scholar_id: str, limit: int = 10):
 
 def author_search(
     db_path: str = r"D:\hjf\academic-recommendation-system\backend\data\papers.db",
-    scholar_id: Optional[str] = None,
+    scholar_id: str = None,
     top_k: int = 5,
     test_mode: bool = True
 ) -> List[dict]:
@@ -96,6 +96,9 @@ def author_search(
     db.enable_load_extension(True)
     sqlite_vec.load(db)
     db.enable_load_extension(False)
+     # 确保 scholar_id 格式正确
+    if not scholar_id.startswith('scholar_'):
+        scholar_id = f'scholar_{scholar_id}'
     
     try:
         # 搜索相似学者函数

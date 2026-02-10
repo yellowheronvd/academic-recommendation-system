@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="zh-CN">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -42,14 +42,37 @@
         .query-original {
             font-style: italic;
             color: #555;
+            margin-bottom: 12px;
+            font-size: 13px;
+        }
+        .query-expanded {
+            font-weight: 500;
+            color: #4361ee;
             margin-bottom: 20px;
             font-size: 13px;
+            background-color: #e3f2fd;
+            padding: 8px 12px;
+            border-radius: 6px;
+            border-left: 3px solid #4361ee;
+        }
+        .author-results-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 15px;
         }
         .author-results-title {
             font-weight: 600;
             color: #2c3e50;
-            margin-bottom: 15px;
             font-size: 16px;
+        }
+        .author-results-count {
+            background-color: #e3f2fd;
+            color: #1a73e8;
+            padding: 4px 10px;
+            border-radius: 12px;
+            font-size: 13px;
+            font-weight: 500;
         }
         .author-item {
             cursor: pointer;
@@ -88,6 +111,17 @@
             border-radius: 12px;
             font-size: 13px;
         }
+        .author-score {
+            color: #ff6b6b;
+            font-size: 12px;
+            font-weight: 600;
+        }
+        .author-stats {
+            display: flex;
+            flex-direction: column;
+            align-items: flex-end;
+            gap: 4px;
+        }
         .author-papers {
             padding: 0 0 0 16px;
             margin-top: 4px; /* 增加上边距以改善间距 */
@@ -115,9 +149,34 @@
         .paper-title {
             font-weight: 600;
             color: #1a73e8;
-            margin-bottom: 4px;
+            margin-bottom: 8px;
+            font-size: 14px;
         }
-        .paper-desc {
+        .paper-meta {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 12px;
+            margin-bottom: 6px;
+            font-size: 12px;
+        }
+        .paper-authors {
+            color: #666;
+        }
+        .paper-year {
+            color: #666;
+        }
+        .paper-score {
+            color: #ff6b6b;
+            font-size: 12px;
+            font-weight: 600;
+        }
+        .paper-keywords {
+            color: #4361ee;
+            font-size: 12px;
+            margin-bottom: 6px;
+            font-style: italic;
+        }
+        .paper-venue {
             color: #555;
             font-size: 13px;
         }
@@ -200,6 +259,12 @@
         .input-area button:hover {
             background-color: #3a56d1;
         }
+        .new-chat-button {
+            background-color: #28a745;
+        }
+        .new-chat-button:hover {
+            background-color: #218838;
+        }
         .model-info {
             text-align: center;
             padding: 12px 0;
@@ -210,6 +275,56 @@
         .paper-count {
             font-size: 13px;
             color: #555;
+        }
+        
+        /* 加载状态样式 */
+        .loading-overlay {
+            position: fixed;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            background-color: rgba(255, 255, 255, 0.9);
+            border-radius: 12px;
+            padding: 30px;
+            box-shadow: 0 4px 20px rgba(0,0,0,0.15);
+            z-index: 9999;
+            opacity: 0;
+            visibility: hidden;
+            transition: opacity 0.3s ease, visibility 0.3s ease;
+            min-width: 250px;
+            text-align: center;
+        }
+        
+        .loading-overlay.active {
+            opacity: 1;
+            visibility: visible;
+        }
+        
+        .loading-spinner {
+            width: 40px;
+            height: 40px;
+            border: 3px solid #f3f3f3;
+            border-top: 3px solid #4361ee;
+            border-radius: 50%;
+            animation: spin 1s linear infinite;
+            margin: 0 auto 15px;
+        }
+        
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+        
+        .loading-text {
+            font-size: 14px;
+            color: #333;
+            text-align: center;
+            line-height: 1.4;
+        }
+        
+        .input-area button:disabled {
+            background-color: #ccc;
+            cursor: not-allowed;
         }
         
         /* 新增样式：确保左侧滚动区域正确工作 */
@@ -240,19 +355,34 @@
     </style>
 </head>
 <body>
+    <!-- 加载状态指示器 -->
+    <div class="loading-overlay" id="loadingOverlay">
+        <div>
+            <div class="loading-spinner"></div>
+            <div class="loading-text">正在处理您的请求，请稍候...</div>
+        </div>
+    </div>
+    
     <div class="left-panel">
         <div class="query-expansion">Query Expansion</div>
         <div class="query-original">Original query: "人工智能的应用"</div>
-        <div class="author-results-title">Author Results</div>
+        <div class="query-expanded">Expanded query: "人工智能的应用 机器学习 深度学习 神经网络 自然语言处理 计算机视觉"</div>
+        <div class="author-results-header">
+            <div class="author-results-title">Author Results</div>
+            <div class="author-results-count">共 7 位作者</div>
+        </div>
         
         <!-- 包装作者列表项在一个容器中 -->
         <div class="authors-container">
             <div class="author-item" onclick="toggleAuthor(this)">
                 <div>
                     <span class="author-name">闵超</span><br>
-                    <span class="author-details">学工号: 2021001 | 院系: 信息管理学院</span>
+                    <span class="author-details">学工号: 2021001 | 院系: 信息管理学院</span><br>
+                    <span class="author-score">相关性分数: 0.9876</span>
                 </div>
-                <span class="author-count">3 papers</span>
+                <div class="author-stats">
+                    <span class="author-count">相关论文: 3 / 总论文: 15</span>
+                </div>
             </div>
             <div class="author-papers">
                 <div class="author-bio">
@@ -261,24 +391,45 @@
                 </div>
                 <div class="paper-item">
                     <div class="paper-title">Advancements in NLP</div>
-                    <div class="paper-desc">Recent developments in natural language processing techniques have significantly improved model accuracy and efficiency in understanding human language.</div>
+                    <div class="paper-meta">
+                        <span class="paper-authors">作者: 闵超, 李子冉</span>
+                        <span class="paper-year">发布时间: 2023</span>
+                        <span class="paper-score">相关性分数: 0.9567</span>
+                    </div>
+                    <div class="paper-keywords">关键词: 自然语言处理, 文本挖掘, 深度学习</div>
+                    <div class="paper-venue">期刊/会议: ACL</div>
                 </div>
                 <div class="paper-item">
                     <div class="paper-title">Deep Learning for Medical Diagnosis</div>
-                    <div class="paper-desc">This paper explores the application of deep learning models in medical image analysis, achieving 95% accuracy in early disease detection.</div>
+                    <div class="paper-meta">
+                        <span class="paper-authors">作者: 闵超, 熊宇宸</span>
+                        <span class="paper-year">发布时间: 2022</span>
+                        <span class="paper-score">相关性分数: 0.8934</span>
+                    </div>
+                    <div class="paper-keywords">关键词: 深度学习, 医疗诊断, 图像识别</div>
+                    <div class="paper-venue">期刊/会议: Nature Medicine</div>
                 </div>
                 <div class="paper-item">
                     <div class="paper-title">AI in Healthcare</div>
-                    <div class="paper-desc">Novel approaches to integrating artificial intelligence in clinical decision support systems.</div>
+                    <div class="paper-meta">
+                        <span class="paper-authors">作者: 闵超, 黄骏飞</span>
+                        <span class="paper-year">发布时间: 2023</span>
+                        <span class="paper-score">相关性分数: 0.8543</span>
+                    </div>
+                    <div class="paper-keywords">关键词: 人工智能, 医疗保健, 决策支持系统</div>
+                    <div class="paper-venue">期刊/会议: IEEE Transactions on Biomedical Engineering</div>
                 </div>
             </div>
             
             <div class="author-item" onclick="toggleAuthor(this)">
                 <div>
                     <span class="author-name">熊宇宸</span><br>
-                    <span class="author-details">学工号: 2021002 | 院系: 计算机科学学院</span>
+                    <span class="author-details">学工号: 2021002 | 院系: 计算机科学学院</span><br>
+                    <span class="author-score">相关性分数: 0.9456</span>
                 </div>
-                <span class="author-count">2 papers</span>
+                <div class="author-stats">
+                    <span class="author-count">相关论文: 2 / 总论文: 12</span>
+                </div>
             </div>
             <div class="author-papers">
                 <div class="author-bio">
@@ -287,20 +438,35 @@
                 </div>
                 <div class="paper-item">
                     <div class="paper-title">Deep Learning for Medical Diagnosis</div>
-                    <div class="paper-desc">This paper explores the application of deep learning models in medical image analysis, achieving 95% accuracy in early disease detection.</div>
+                    <div class="paper-meta">
+                        <span class="paper-authors">作者: 闵超, 熊宇宸</span>
+                        <span class="paper-year">发布时间: 2022</span>
+                        <span class="paper-score">相关性分数: 0.8934</span>
+                    </div>
+                    <div class="paper-keywords">关键词: 深度学习, 医疗诊断, 图像识别</div>
+                    <div class="paper-venue">期刊/会议: Nature Medicine</div>
                 </div>
                 <div class="paper-item">
                     <div class="paper-title">AI-Driven Drug Discovery</div>
-                    <div class="paper-desc">Application of neural networks in accelerating pharmaceutical research and development.</div>
+                    <div class="paper-meta">
+                        <span class="paper-authors">作者: 熊宇宸, 孟昭轩</span>
+                        <span class="paper-year">发布时间: 2023</span>
+                        <span class="paper-score">相关性分数: 0.8215</span>
+                    </div>
+                    <div class="paper-keywords">关键词: 人工智能, 药物发现, 神经网络</div>
+                    <div class="paper-venue">期刊/会议: Journal of Chemical Information and Modeling</div>
                 </div>
             </div>
             
             <div class="author-item" onclick="toggleAuthor(this)">
                 <div>
                     <span class="author-name">李子冉</span><br>
-                    <span class="author-details">学工号: 2021003 | 院系: 数据科学学院</span>
+                    <span class="author-details">学工号: 2021003 | 院系: 数据科学学院</span><br>
+                    <span class="author-score">相关性分数: 0.9234</span>
                 </div>
-                <span class="author-count">4 papers</span>
+                <div class="author-stats">
+                    <span class="author-count">相关论文: 4 / 总论文: 18</span>
+                </div>
             </div>
             <div class="author-papers">
                 <div class="author-bio">
@@ -309,28 +475,55 @@
                 </div>
                 <div class="paper-item">
                     <div class="paper-title">Advancements in NLP</div>
-                    <div class="paper-desc">Recent developments in natural language processing techniques have significantly improved model accuracy and efficiency in understanding human language.</div>
+                    <div class="paper-meta">
+                        <span class="paper-authors">作者: 闵超, 李子冉</span>
+                        <span class="paper-year">发布时间: 2023</span>
+                        <span class="paper-score">相关性分数: 0.9567</span>
+                    </div>
+                    <div class="paper-keywords">关键词: 自然语言处理, 文本挖掘, 深度学习</div>
+                    <div class="paper-venue">期刊/会议: ACL</div>
                 </div>
                 <div class="paper-item">
                     <div class="paper-title">Deep Learning for Medical Diagnosis</div>
-                    <div class="paper-desc">This paper explores the application of deep learning models in medical image analysis, achieving 95% accuracy in early disease detection.</div>
+                    <div class="paper-meta">
+                        <span class="paper-authors">作者: 闵超, 熊宇宸</span>
+                        <span class="paper-year">发布时间: 2022</span>
+                        <span class="paper-score">相关性分数: 0.8934</span>
+                    </div>
+                    <div class="paper-keywords">关键词: 深度学习, 医疗诊断, 图像识别</div>
+                    <div class="paper-venue">期刊/会议: Nature Medicine</div>
                 </div>
                 <div class="paper-item">
                     <div class="paper-title">AI in Climate Modeling</div>
-                    <div class="paper-desc">Machine learning applications for predicting climate patterns and environmental changes.</div>
+                    <div class="paper-meta">
+                        <span class="paper-authors">作者: 李子冉, 孟昭轩</span>
+                        <span class="paper-year">发布时间: 2023</span>
+                        <span class="paper-score">相关性分数: 0.7891</span>
+                    </div>
+                    <div class="paper-keywords">关键词: 人工智能, 气候建模, 预测分析</div>
+                    <div class="paper-venue">期刊/会议: Nature Climate Change</div>
                 </div>
                 <div class="paper-item">
                     <div class="paper-title">Ethics in AI Development</div>
-                    <div class="paper-desc">Framework for responsible development and deployment of artificial intelligence systems.</div>
+                    <div class="paper-meta">
+                        <span class="paper-authors">作者: 李子冉, 黄骏飞</span>
+                        <span class="paper-year">发布时间: 2022</span>
+                        <span class="paper-score">相关性分数: 0.7543</span>
+                    </div>
+                    <div class="paper-keywords">关键词: AI伦理, 负责任AI, 算法公平性</div>
+                    <div class="paper-venue">期刊/会议: AI Ethics Journal</div>
                 </div>
             </div>
             
             <div class="author-item" onclick="toggleAuthor(this)">
                 <div>
                     <span class="author-name">孟昭轩</span><br>
-                    <span class="author-details">学工号: 2021004 | 院系: 人工智能学院</span>
+                    <span class="author-details">学工号: 2021004 | 院系: 人工智能学院</span><br>
+                    <span class="author-score">相关性分数: 0.9012</span>
                 </div>
-                <span class="author-count">5 papers</span>
+                <div class="author-stats">
+                    <span class="author-count">相关论文: 5 / 总论文: 20</span>
+                </div>
             </div>
             <div class="author-papers">
                 <div class="author-bio">
@@ -339,32 +532,65 @@
                 </div>
                 <div class="paper-item">
                     <div class="paper-title">Computer Vision Applications</div>
-                    <div class="paper-desc">Exploring computer vision in autonomous vehicles and robotics.</div>
+                    <div class="paper-meta">
+                        <span class="paper-authors">作者: 孟昭轩, 路人甲</span>
+                        <span class="paper-year">发布时间: 2023</span>
+                        <span class="paper-score">相关性分数: 0.8765</span>
+                    </div>
+                    <div class="paper-keywords">关键词: 计算机视觉, 目标检测, 图像分割</div>
+                    <div class="paper-venue">期刊/会议: CVPR</div>
                 </div>
                 <div class="paper-item">
                     <div class="paper-title">Neural Network Optimization</div>
-                    <div class="paper-desc">Methods for improving training efficiency and reducing computational costs.</div>
+                    <div class="paper-meta">
+                        <span class="paper-authors">作者: 孟昭轩, 熊宇宸</span>
+                        <span class="paper-year">发布时间: 2022</span>
+                        <span class="paper-score">相关性分数: 0.8345</span>
+                    </div>
+                    <div class="paper-keywords">关键词: 神经网络, 优化算法, 参数压缩</div>
+                    <div class="paper-venue">期刊/会议: NeurIPS</div>
                 </div>
                 <div class="paper-item">
                     <div class="paper-title">Quantum Computing in AI</div>
-                    <div class="paper-desc">Integration of quantum computing principles with machine learning algorithms.</div>
+                    <div class="paper-meta">
+                        <span class="paper-authors">作者: 孟昭轩, 路人乙</span>
+                        <span class="paper-year">发布时间: 2023</span>
+                        <span class="paper-score">相关性分数: 0.7987</span>
+                    </div>
+                    <div class="paper-keywords">关键词: 量子计算, 量子机器学习, 量子算法</div>
+                    <div class="paper-venue">期刊/会议: Quantum Science and Technology</div>
                 </div>
                 <div class="paper-item">
                     <div class="paper-title">Federated Learning Systems</div>
-                    <div class="paper-desc">Privacy-preserving distributed machine learning approaches.</div>
+                    <div class="paper-meta">
+                        <span class="paper-authors">作者: 孟昭轩, 李子冉</span>
+                        <span class="paper-year">发布时间: 2022</span>
+                        <span class="paper-score">相关性分数: 0.7654</span>
+                    </div>
+                    <div class="paper-keywords">关键词: 联邦学习, 隐私保护, 分布式学习</div>
+                    <div class="paper-venue">期刊/会议: IEEE Transactions on Parallel and Distributed Systems</div>
                 </div>
                 <div class="paper-item">
                     <div class="paper-title">Reinforcement Learning for Robotics</div>
-                    <div class="paper-desc">Advanced RL techniques for robotic control and navigation.</div>
+                    <div class="paper-meta">
+                        <span class="paper-authors">作者: 孟昭轩, 路人甲</span>
+                        <span class="paper-year">发布时间: 2023</span>
+                        <span class="paper-score">相关性分数: 0.7432</span>
+                    </div>
+                    <div class="paper-keywords">关键词: 强化学习, 机器人控制, 导航</div>
+                    <div class="paper-venue">期刊/会议: Robotics and Autonomous Systems</div>
                 </div>
             </div>
 
             <div class="author-item" onclick="toggleAuthor(this)">
                 <div>
                     <span class="author-name">黄骏飞</span><br>
-                    <span class="author-details">学工号: 2021005 | 院系: 教育技术学院</span>
+                    <span class="author-details">学工号: 2021005 | 院系: 教育技术学院</span><br>
+                    <span class="author-score">相关性分数: 0.8876</span>
                 </div>
-                <span class="author-count">3 papers</span>
+                <div class="author-stats">
+                    <span class="author-count">相关论文: 3 / 总论文: 14</span>
+                </div>
             </div>
             <div class="author-papers">
                 <div class="author-bio">
@@ -373,24 +599,45 @@
                 </div>
                 <div class="paper-item">
                     <div class="paper-title">Natural Language Understanding</div>
-                    <div class="paper-desc">Semantics and context analysis in modern NLP models.</div>
+                    <div class="paper-meta">
+                        <span class="paper-authors">作者: 黄骏飞, 李子冉</span>
+                        <span class="paper-year">发布时间: 2022</span>
+                        <span class="paper-score">相关性分数: 0.8432</span>
+                    </div>
+                    <div class="paper-keywords">关键词: 自然语言理解, 语义分析, 上下文建模</div>
+                    <div class="paper-venue">期刊/会议: Computational Linguistics</div>
                 </div>
                 <div class="paper-item">
                     <div class="paper-title">AI in Education</div>
-                    <div class="paper-desc">Personalized learning systems using artificial intelligence.</div>
+                    <div class="paper-meta">
+                        <span class="paper-authors">作者: 黄骏飞, 闵超</span>
+                        <span class="paper-year">发布时间: 2023</span>
+                        <span class="paper-score">相关性分数: 0.8123</span>
+                    </div>
+                    <div class="paper-keywords">关键词: 人工智能, 教育技术, 个性化学习</div>
+                    <div class="paper-venue">期刊/会议: Educational Technology Research and Development</div>
                 </div>
                 <div class="paper-item">
                     <div class="paper-title">Ethical AI Frameworks</div>
-                    <div class="paper-desc">Comprehensive guidelines for developing responsible AI systems.</div>
+                    <div class="paper-meta">
+                        <span class="paper-authors">作者: 黄骏飞, 李子冉</span>
+                        <span class="paper-year">发布时间: 2023</span>
+                        <span class="paper-score">相关性分数: 0.7789</span>
+                    </div>
+                    <div class="paper-keywords">关键词: AI伦理框架, 责任AI, 透明度</div>
+                    <div class="paper-venue">期刊/会议: AI and Society</div>
                 </div>
             </div>
 
             <div class="author-item" onclick="toggleAuthor(this)">
                 <div>
                     <span class="author-name">路人甲</span><br>
-                    <span class="author-details">学工号: 2021006 | 院系: 信息管理学院</span>
+                    <span class="author-details">学工号: 2021006 | 院系: 信息管理学院</span><br>
+                    <span class="author-score">相关性分数: 0.8654</span>
                 </div>
-                <span class="author-count">6 papers</span>
+                <div class="author-stats">
+                    <span class="author-count">相关论文: 6 / 总论文: 22</span>
+                </div>
             </div>
             <div class="author-papers">
                 <div class="author-bio">
@@ -399,36 +646,75 @@
                 </div>
                 <div class="paper-item">
                     <div class="paper-title">Generative Adversarial Networks</div>
-                    <div class="paper-desc">Applications of GANs in image synthesis and data augmentation.</div>
+                    <div class="paper-meta">
+                        <span class="paper-authors">作者: 路人甲, 孟昭轩</span>
+                        <span class="paper-year">发布时间: 2023</span>
+                        <span class="paper-score">相关性分数: 0.8543</span>
+                    </div>
+                    <div class="paper-keywords">关键词: 生成对抗网络, 图像生成, 数据增强</div>
+                    <div class="paper-venue">期刊/会议: ICML</div>
                 </div>
                 <div class="paper-item">
                     <div class="paper-title">Transfer Learning Techniques</div>
-                    <div class="paper-desc">Cross-domain knowledge transfer in deep learning models.</div>
+                    <div class="paper-meta">
+                        <span class="paper-authors">作者: 路人甲, 路人乙</span>
+                        <span class="paper-year">发布时间: 2022</span>
+                        <span class="paper-score">相关性分数: 0.8215</span>
+                    </div>
+                    <div class="paper-keywords">关键词: 迁移学习, 跨域知识转移, 预训练模型</div>
+                    <div class="paper-venue">期刊/会议: AAAI</div>
                 </div>
                 <div class="paper-item">
                     <div class="paper-title">Explainable AI Methods</div>
-                    <div class="paper-desc">Making black-box models interpretable for human users.</div>
+                    <div class="paper-meta">
+                        <span class="paper-authors">作者: 路人甲, 李子冉</span>
+                        <span class="paper-year">发布时间: 2023</span>
+                        <span class="paper-score">相关性分数: 0.7987</span>
+                    </div>
+                    <div class="paper-keywords">关键词: 可解释AI, 黑盒模型, 人类理解</div>
+                    <div class="paper-venue">期刊/会议: Explainable AI Journal</div>
                 </div>
                 <div class="paper-item">
                     <div class="paper-title">Multi-modal Learning</div>
-                    <div class="paper-desc">Integrating visual, textual, and auditory information in ML models.</div>
+                    <div class="paper-meta">
+                        <span class="paper-authors">作者: 路人甲, 熊宇宸</span>
+                        <span class="paper-year">发布时间: 2022</span>
+                        <span class="paper-score">相关性分数: 0.7654</span>
+                    </div>
+                    <div class="paper-keywords">关键词: 多模态学习, 视觉文本音频, 信息融合</div>
+                    <div class="paper-venue">期刊/会议: ECCV</div>
                 </div>
                 <div class="paper-item">
                     <div class="paper-title">Edge AI Implementation</div>
-                    <div class="paper-desc">Deploying AI models on resource-constrained devices.</div>
+                    <div class="paper-meta">
+                        <span class="paper-authors">作者: 路人甲, 孟昭轩</span>
+                        <span class="paper-year">发布时间: 2023</span>
+                        <span class="paper-score">相关性分数: 0.7432</span>
+                    </div>
+                    <div class="paper-keywords">关键词: 边缘AI, 资源受限设备, 部署优化</div>
+                    <div class="paper-venue">期刊/会议: IEEE Internet of Things Journal</div>
                 </div>
                 <div class="paper-item">
                     <div class="paper-title">AI Safety Protocols</div>
-                    <div class="paper-desc">Ensuring robustness and safety in AI system deployments.</div>
+                    <div class="paper-meta">
+                        <span class="paper-authors">作者: 路人甲, 黄骏飞</span>
+                        <span class="paper-year">发布时间: 2022</span>
+                        <span class="paper-score">相关性分数: 0.7123</span>
+                    </div>
+                    <div class="paper-keywords">关键词: AI安全性, 鲁棒性, 安全部署</div>
+                    <div class="paper-venue">期刊/会议: AI Safety Conference</div>
                 </div>
             </div>
 
             <div class="author-item" onclick="toggleAuthor(this)">
                 <div>
                     <span class="author-name">路人乙</span><br>
-                    <span class="author-details">学工号: 2021007 | 院系: 统计学院</span>
+                    <span class="author-details">学工号: 2021007 | 院系: 统计学院</span><br>
+                    <span class="author-score">相关性分数: 0.8432</span>
                 </div>
-                <span class="author-count">4 papers</span>
+                <div class="author-stats">
+                    <span class="author-count">相关论文: 4 / 总论文: 16</span>
+                </div>
             </div>
             <div class="author-papers">
                 <div class="author-bio">
@@ -437,19 +723,43 @@
                 </div>
                 <div class="paper-item">
                     <div class="paper-title">Time Series Analysis</div>
-                    <div class="paper-desc">Advanced forecasting methods using recurrent neural networks.</div>
+                    <div class="paper-meta">
+                        <span class="paper-authors">作者: 路人乙, 孟昭轩</span>
+                        <span class="paper-year">发布时间: 2023</span>
+                        <span class="paper-score">相关性分数: 0.8123</span>
+                    </div>
+                    <div class="paper-keywords">关键词: 时间序列分析, 预测方法, 循环神经网络</div>
+                    <div class="paper-venue">期刊/会议: Journal of Time Series Analysis</div>
                 </div>
                 <div class="paper-item">
                     <div class="paper-title">Anomaly Detection Systems</div>
-                    <div class="paper-desc">Real-time identification of unusual patterns in data streams.</div>
+                    <div class="paper-meta">
+                        <span class="paper-authors">作者: 路人乙, 路人甲</span>
+                        <span class="paper-year">发布时间: 2022</span>
+                        <span class="paper-score">相关性分数: 0.7891</span>
+                    </div>
+                    <div class="paper-keywords">关键词: 异常检测, 实时识别, 数据流</div>
+                    <div class="paper-venue">期刊/会议: IEEE Transactions on Knowledge and Data Engineering</div>
                 </div>
                 <div class="paper-item">
                     <div class="paper-title">Causal Inference in ML</div>
-                    <div class="paper-desc">Understanding cause-and-effect relationships in predictive models.</div>
+                    <div class="paper-meta">
+                        <span class="paper-authors">作者: 路人乙, 李子冉</span>
+                        <span class="paper-year">发布时间: 2023</span>
+                        <span class="paper-score">相关性分数: 0.7543</span>
+                    </div>
+                    <div class="paper-keywords">关键词: 因果推断, 预测模型, 因果关系</div>
+                    <div class="paper-venue">期刊/会议: Journal of Causal Inference</div>
                 </div>
                 <div class="paper-item">
                     <div class="paper-title">Fairness in Machine Learning</div>
-                    <div class="paper-desc">Mitigating bias and ensuring equitable outcomes in AI systems.</div>
+                    <div class="paper-meta">
+                        <span class="paper-authors">作者: 路人乙, 黄骏飞</span>
+                        <span class="paper-year">发布时间: 2022</span>
+                        <span class="paper-score">相关性分数: 0.7215</span>
+                    </div>
+                    <div class="paper-keywords">关键词: 机器学习公平性, 偏见缓解, 公平结果</div>
+                    <div class="paper-venue">期刊/会议: Fairness in AI Conference</div>
                 </div>
             </div>
         </div>
@@ -466,11 +776,15 @@
             <div class="message assistant-message">
                 收到！接下来我将为你总结返回的学者和论文的信息，请稍等片刻。
             </div>
+            <div class="message assistant-message">
+                我已经为您找到了几位在人工智能应用领域有突出贡献的学者及其相关论文。您可以在左侧查看详细信息，点击学者姓名可展开查看其相关论文。请问您想了解哪位学者或哪篇论文的更多详情？
+            </div>
         </div>
-        <div class="input-area">
-            <input type="text" id="messageInput" class="input-box" placeholder="Type your message...">
-            <button id="sendButton" class="send-button">Send</button>
-        </div>
+        <form class="input-area" action="/search" method="post" onsubmit="showLoading()">
+            <input type="text" name="query" id="messageInput" placeholder="Type your message..." required>
+            <button type="button" id="newChatButton" class="new-chat-button">新对话</button>
+            <button type="submit" id="sendButton">Send</button>
+        </form>
         <div class="model-info">
             ℹ️ Model: STILab v2.1 | 信息管理学院闵超课题组 | academic-recommendation-system
         </div>
@@ -503,8 +817,16 @@
             }
         }
         
+        function showLoading() {
+            const loadingOverlay = document.getElementById('loadingOverlay');
+            if (loadingOverlay) {
+                loadingOverlay.classList.add('active');
+            }
+        }
+        
         // 完善模拟发送消息功能
         const sendButton = document.getElementById('sendButton');
+        const newChatButton = document.getElementById('newChatButton');
         const inputBox = document.getElementById('messageInput');
         const chatContainer = document.querySelector('.chat-container');
         
@@ -514,6 +836,9 @@
                 sendMessage();
             }
         });
+        
+        // 新对话按钮事件
+        newChatButton.addEventListener('click', startNewChat);
         
         function sendMessage() {
             const message = inputBox.value.trim();
@@ -535,11 +860,11 @@
                 // 模拟AI响应
                 setTimeout(() => {
                     const responses = [
-                        "Thank you for your query. I've processed your request and can provide relevant academic papers.",
-                        "I found several papers related to your query. Would you like me to recommend some specific authors?",
-                        "Based on your interest, I suggest looking into recent publications in this field.",
-                        "The search returned multiple results. Would you like to filter by a specific time period or topic?",
-                        "I can help you analyze the papers further. What specific aspect are you interested in?"
+                        "感谢您的查询。我已经处理了您的请求，可以为您提供相关的学术论文。",
+                        "我找到了几篇与您查询相关的论文。您想让我推荐一些特定的作者吗？",
+                        "根据您的兴趣，我建议您查阅这个领域的最新出版物。",
+                        "搜索返回了多个结果。您想按特定时间段或主题进行筛选吗？",
+                        "我可以帮您进一步分析这些论文。您对哪个方面特别感兴趣？"
                     ];
                     
                     const randomResponse = responses[Math.floor(Math.random() * responses.length)];
@@ -554,6 +879,25 @@
                     chatContainer.scrollTop = chatContainer.scrollHeight;
                 }, 500);
             }
+        }
+        
+        function startNewChat() {
+            // 清空聊天记录
+            while (chatContainer.firstChild) {
+                chatContainer.removeChild(chatContainer.firstChild);
+            }
+            
+            // 添加欢迎消息
+            const welcomeMessage = document.createElement('div');
+            welcomeMessage.className = 'message assistant-message';
+            welcomeMessage.innerHTML = 'Hello! 你可以输入想要查询的学者或者研究领域';
+            chatContainer.appendChild(welcomeMessage);
+            
+            // 清空输入框
+            inputBox.value = '';
+            
+            // 自动滚动到底部
+            chatContainer.scrollTop = chatContainer.scrollHeight;
         }
     </script>
 </body>

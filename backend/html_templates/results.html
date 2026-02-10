@@ -55,11 +55,24 @@
             border-radius: 6px;
             border-left: 3px solid #4361ee;
         }
+        .author-results-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 15px;
+        }
         .author-results-title {
             font-weight: 600;
             color: #2c3e50;
-            margin-bottom: 15px;
             font-size: 16px;
+        }
+        .author-results-count {
+            background-color: #e3f2fd;
+            color: #1a73e8;
+            padding: 4px 10px;
+            border-radius: 12px;
+            font-size: 13px;
+            font-weight: 500;
         }
         .author-item {
             cursor: pointer;
@@ -246,6 +259,12 @@
         .input-area button:hover {
             background-color: #3a56d1;
         }
+        .new-chat-button {
+            background-color: #28a745;
+        }
+        .new-chat-button:hover {
+            background-color: #218838;
+        }
         .model-info {
             text-align: center;
             padding: 12px 0;
@@ -348,7 +367,10 @@
         <div class="query-expansion">Query Expansion</div>
         <div class="query-original">Original query: "{{ original_query }}"</div>
         <div class="query-expanded">Expanded query: "{{ expanded_query }}"</div>
-        <div class="author-results-title">Author Results</div>
+        <div class="author-results-header">
+            <div class="author-results-title">Author Results</div>
+            <div class="author-results-count">共 {{ authors|length }} 位作者</div>
+        </div>
         
         <!-- 包装作者列表项在一个容器中 -->
         <div class="authors-container">
@@ -394,8 +416,9 @@
             {% endfor %}
         </div>
         <form class="input-area" action="/search" method="post" onsubmit="showLoading()">
-            <input type="text" name="query" placeholder="Type your message..." required>
-            <button type="submit">Send</button>
+            <input type="text" name="query" id="messageInput" placeholder="Type your message..." required>
+            <button type="button" id="newChatButton" class="new-chat-button">新对话</button>
+            <button type="submit" id="sendButton">Send</button>
         </form>
         <div class="model-info">
             ℹ️ Model: STILab v2.1 | 信息管理学院闵超课题组 | academic-recommendation-system
@@ -434,6 +457,82 @@
             if (loadingOverlay) {
                 loadingOverlay.classList.add('active');
             }
+        }
+        
+        // 完善模拟发送消息功能
+        const sendButton = document.getElementById('sendButton');
+        const newChatButton = document.getElementById('newChatButton');
+        const inputBox = document.getElementById('messageInput');
+        const chatContainer = document.querySelector('.chat-container');
+        
+        sendButton.addEventListener('click', sendMessage);
+        inputBox.addEventListener('keypress', function(e) {
+            if (e.key === 'Enter') {
+                sendMessage();
+            }
+        });
+        
+        // 新对话按钮事件
+        newChatButton.addEventListener('click', startNewChat);
+        
+        function sendMessage() {
+            const message = inputBox.value.trim();
+            if (message) {
+                // 创建用户消息
+                const userMessage = document.createElement('div');
+                userMessage.className = 'message user-message';
+                userMessage.innerHTML = message;
+                
+                // 添加到聊天容器
+                chatContainer.appendChild(userMessage);
+                
+                // 清空输入框
+                inputBox.value = '';
+                
+                // 自动滚动到底部
+                chatContainer.scrollTop = chatContainer.scrollHeight;
+                
+                // 模拟AI响应
+                setTimeout(() => {
+                    const responses = [
+                        "感谢您的查询。我已经处理了您的请求，可以为您提供相关的学术论文。",
+                        "我找到了几篇与您查询相关的论文。您想让我推荐一些特定的作者吗？",
+                        "根据您的兴趣，我建议您查阅这个领域的最新出版物。",
+                        "搜索返回了多个结果。您想按特定时间段或主题进行筛选吗？",
+                        "我可以帮您进一步分析这些论文。您对哪个方面特别感兴趣？"
+                    ];
+                    
+                    const randomResponse = responses[Math.floor(Math.random() * responses.length)];
+                    
+                    const assistantMessage = document.createElement('div');
+                    assistantMessage.className = 'message assistant-message';
+                    assistantMessage.innerHTML = randomResponse;
+                    
+                    chatContainer.appendChild(assistantMessage);
+                    
+                    // 自动滚动到底部
+                    chatContainer.scrollTop = chatContainer.scrollHeight;
+                }, 500);
+            }
+        }
+        
+        function startNewChat() {
+            // 清空聊天记录
+            while (chatContainer.firstChild) {
+                chatContainer.removeChild(chatContainer.firstChild);
+            }
+            
+            // 添加欢迎消息
+            const welcomeMessage = document.createElement('div');
+            welcomeMessage.className = 'message assistant-message';
+            welcomeMessage.innerHTML = 'Hello! 你可以输入想要查询的学者或者研究领域';
+            chatContainer.appendChild(welcomeMessage);
+            
+            // 清空输入框
+            inputBox.value = '';
+            
+            // 自动滚动到底部
+            chatContainer.scrollTop = chatContainer.scrollHeight;
         }
     </script>
 </body>
