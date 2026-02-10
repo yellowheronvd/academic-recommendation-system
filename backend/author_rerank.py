@@ -20,9 +20,6 @@ def author_rerank(
     db_path: str,
     paper_results: List[Tuple],
     original_query: str = None,
-    time_weight: float = 0.3,
-    relevance_weight: float = 0.5,
-    count_weight: float = 0.2,
 ) -> List[Dict]:
     """
     详细版作者重排，从数据库中获取作者详细信息
@@ -67,7 +64,7 @@ def author_rerank(
         author_ids = set()
         
         for paper_idx, paper in enumerate(paper_results):
-            paper_id, title, keywords, publish_time, venue, authors, distance = paper
+            paper_id, title, keywords, publish_time, venue, original_authors, authors, distance = paper
             
             if authors:
                 author_list = [a.strip() for a in authors.split(';') if a.strip()]
@@ -79,6 +76,7 @@ def author_rerank(
                         'keywords': keywords,
                         'publish_time': publish_time,
                         'venue': venue,
+                        'original_authors': original_authors,
                         'authors': authors,
                         'distance': distance,
                         'paper_index': paper_idx
@@ -228,7 +226,7 @@ def author_rerank(
             formatted_author = {
                 "name": author['name'],
                 "department": author['department'],
-                "id": author['scholar_id'],
+                "id": author['scholar_id'].split('_')[-1],  # 去掉前缀 'scholar_'
                 "total_paper_count": author['total_paper_count'],
                 "paper_count_in_results": author['paper_count'],
                 "llm_explain": author['llm_explain'],
@@ -240,7 +238,7 @@ def author_rerank(
                         "keywords": paper['keywords'],
                         "publish_time": paper['publish_time'],
                         "similarity_score": round(1 / (1 + paper['distance']), 4),
-                        "authors": paper.get('authors', '')
+                        "authors": paper.get('original_authors', '')
                     }
                     for paper in author['papers']
                 ]
@@ -288,9 +286,6 @@ if __name__ == "__main__":
         db_path,
         search_results,
         original_query=original_query,
-        time_weight=0.3,
-        relevance_weight=0.5,
-        count_weight=0.2,
     )
     time3 = time.time()
     print(f"检索耗时: {time2 - time1:.4f} 秒")

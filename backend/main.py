@@ -1,9 +1,9 @@
 from typing import TypedDict, List, Optional, Literal
 from langchain_core.messages import HumanMessage, SystemMessage, AIMessage
-import operator
 from langchain.chat_models import init_chat_model
 import os
 from langgraph.graph import StateGraph, END
+from langgraph.types import interrupt, Command
 from langsmith import traceable
 import re
 from dashscope import Generation 
@@ -24,12 +24,8 @@ class AgentState(TypedDict):
     """定义智能体工作流的状态。"""
     # 消息历史：存储用户和系统的对话,用于短期记忆和多轮对话
     messages: List
-    # 用户原始输入
-    user_query: Optional[str]
     # 路由决策结果：'field_search', 'name_search', 'need_clarification'
     route_decision: Optional[str]
-    # 追问澄清的问题（如果需要）
-    clarification_question: Optional[str]
     # 从检索模块获取的原始教师列表
     retrieved_professors: List[dict]
     # 当前对话轮次或步骤
@@ -42,8 +38,6 @@ class AgentState(TypedDict):
     original_query: Optional[str]
     # 作者详细信息列表（包含论文信息）
     author_details: List[dict]
-    # 对话历史记录（用于前端显示）
-    chat_history: List[dict]
     # 从路由节点提取的作者姓名
     name: Optional[str]
      # 从路由节点提取的作者学工号
@@ -376,7 +370,6 @@ def clarification_node(state: AgentState) -> Dict:
          - 用户输入: "流动性" -> 澄清问题: "您指的'流动性'是指资源、人才、信息等的流通顺畅程度，还是金融市场中关于资产转换为现金的难易程度和速度的流动性？"
          - 用户输入: "闭环" -> 澄清问题: "您指的'闭环'是指管理流程中从计划、执行到检查、处理的完整循环，还是系统工程学中的反馈控制系统？"
          - 用户输入: "张教授" -> 澄清问题: "您指的'张教授'的全名是什么？"
-
         """)
         clarification_human = HumanMessage(content=f"用户输入: {last_message}")
         clarification_response = llm2.invoke([clarification_system, clarification_human])
@@ -386,12 +379,26 @@ def clarification_node(state: AgentState) -> Dict:
     chat_history = state.get('chat_history', [])
     chat_history.append({"role": "assistant", "content": clarification_question})
     
-    return {
+    # 使用 interrupt() 暂停执行，等待用户输入
+    user_response = interrupt({
+        "question": clarification_question,
+        "current_step": "awaiting_clarification"
+    })
+    
+    # 更新状态，添加用户的回复
+    updated_state = {
         "clarification_question": clarification_question,
-        "current_step": "awaiting_clarification",
-        "chat_history": chat_history,
-        "awaiting_input": True
+        "current_step": "clarification_received",
+        "chat_history": chat_history
     }
+    
+    # 将用户的回复添加到消息历史
+    from langchain_core.messages import HumanMessage
+    messages = state.get('messages', [])
+    messages.append(HumanMessage(content=user_response))
+    updated_state["messages"] = messages
+    
+    return updated_state
 
 @traceable(run_type="tool", name="Field Search Node")
 def field_search_node(state: AgentState) -> Dict:
@@ -576,13 +583,44 @@ def author_selection_node(state: AgentState) -> Dict:
         chat_history = state.get('chat_history', [])
         chat_history.append({"role": "assistant", "content": clarification_question})
         
-        # 结束工作流，等待用户输入选择
-        return {
-            "route_decision": "ID_search",
-            "clarification_question": clarification_question,
+        # 使用 interrupt() 暂停执行，等待用户输入
+        user_response = interrupt({
+            "question": clarification_question,
             "current_step": "awaiting_author_selection",
-            "need_author_selection": True,
-            "awaiting_input": True
+            "candidates": author_candidates
+        })
+        
+        # 尝试解析用户输入的学工号
+        id_match = re.search(r'\b\w+\b', user_response)
+        if id_match:
+            try:
+                input_id = id_match.group(0)
+                # 验证输入的学工号是否在候选列表中
+                for candidate in author_candidates:
+                    scholar_id = candidate['scholar_id'].split('_')[1]  # 提取没有scholar_前缀的学工号
+                    if input_id == scholar_id:
+                        # 更新状态，添加用户的回复
+                        updated_state = {
+                            "ID": scholar_id,
+                            "need_author_selection": False,
+                            "current_step": "author_selected",
+                            "chat_history": chat_history
+                        }
+                        
+                        # 将用户的回复添加到消息历史
+                        from langchain_core.messages import HumanMessage
+                        messages = state.get('messages', [])
+                        messages.append(HumanMessage(content=user_response))
+                        updated_state["messages"] = messages
+                        
+                        return updated_state
+            except Exception:
+                pass
+        
+        # 如果输入无效，返回失败状态
+        return {
+            "current_step": "author_selection_failed",
+            "chat_history": chat_history
         }
     
     # 默认返回
@@ -764,6 +802,7 @@ def generate_response_node(state: AgentState) -> Dict:
         "chat_history": chat_history,
         "current_step": "response_generated"
     }
+ 
 
 def should_continue(state: AgentState) -> Literal["clarification_node", "field_search_node", "name_search_node", "id_search_node", END]:
     """ 主路由决策函数：根据路由决策决定下一个节点。 """
@@ -868,8 +907,8 @@ workflow.add_conditional_edges(
     }
 )
 
-# 从澄清节点结束工作流，等待用户输入
-workflow.add_edge("clarification_node", END)
+# 从澄清节点到路由节点，确保用户输入后能继续执行
+workflow.add_edge("clarification_node", "route_node")
 
 # 从作者选择节点到ID搜索节点或结束工作流
 workflow.add_conditional_edges(
@@ -915,11 +954,21 @@ workflow.add_conditional_edges(
         END: END
     }
 )
-# 编译工作流
-app = workflow.compile()
+# 导入检查点
+from langgraph.checkpoint.memory import MemorySaver
+
+# 创建检查点实例
+memory = MemorySaver()
+
+# 编译工作流，配置检查点
+app = workflow.compile(checkpointer=memory)
 
 # 示例使用
 if __name__ == "__main__":
+    # 设置线程ID，用于持久化状态
+    thread_id = "test-thread-1"
+    config = {"configurable": {"thread_id": thread_id}}
+    
     # 初始化状态
     initial_state = {
         "messages": [HumanMessage(content="我想找一个做机器学习的教授")],
@@ -935,8 +984,29 @@ if __name__ == "__main__":
         "chat_history": []
     }
     
-    # 运行工作流
-    result = app.invoke(initial_state)
+    print("=== 开始运行工作流 ===")
+    
+    # 首次运行工作流
+    result = app.invoke(initial_state, config=config)
+    
+    # 检查是否有中断
+    while "__interrupt__" in result:
+        print("\n=== 工作流已中断，等待用户输入 ===")
+        
+        # 提取中断信息
+        interrupt_info = result["__interrupt__"][0].value
+        print(f"中断信息: {interrupt_info}")
+        
+        # 模拟用户输入
+        user_input = input("请输入您的回复: ")
+        
+        # 使用 Command 恢复执行
+        from langgraph.types import Command
+        result = app.invoke(Command(resume=user_input), config=config)
+    
+    print("\n=== 工作流执行完成 ===")
+    
+    # 打印最终结果
     print("最终结果:", result)
     
     # 打印聊天历史

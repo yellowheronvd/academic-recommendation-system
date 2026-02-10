@@ -3,6 +3,21 @@
 #### 介绍
 针对学校科研中心难以在校外跨学科科研合作中精准匹配校内学者的问题，利用全校师生发表论文数据，构建基于RAG架构的智能推荐系统，提高寻找相关学者的速度和精度。
 
+graph的框架
+
+graph TD
+    A[route_node] --> B[field_search_node]
+    A --> C[id_search_node]
+    A --> D[name_search_node]
+    A --> E[clarification_node]
+    B --> F{results}
+    C --> F
+    D --> F
+    E --> A
+    F --> G[generation_node]
+    G --> H[feedback]
+    H --> A
+
 academic_paper_search.py：
     def paper_search(
         db_path: str = r"D:\hjf\academic-recommendation-system\backend\data\papers.db",

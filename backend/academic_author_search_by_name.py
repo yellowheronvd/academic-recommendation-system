@@ -48,8 +48,6 @@ def search_author_by_name(
                 "candidates": []
             }
         
-        # 如果有多个结果，返回候选列表
-        results = results[:20]
         if len(results) > 1:
             if test_mode:
                 print(f"找到 {len(results)} 个名称包含 '{author_name}' 的学者:")
@@ -95,7 +93,7 @@ def search_author_by_name(
                 for i, (scholar_id, name, dept, paper_count) in enumerate(results):
                     candidates.append({
                         "index": i + 1,
-                        "scholar_id": scholar_id,
+                        "scholar_id": scholar_id.split('_')[1],
                         "name": name,
                         "department": dept,
                         "paper_count": paper_count

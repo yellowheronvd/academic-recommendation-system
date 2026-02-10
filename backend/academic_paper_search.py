@@ -56,6 +56,7 @@ def paper_search(
                     p.keywords,
                     p.publish_time,
                     p.venue,
+                    p.original_author,
                     GROUP_CONCAT(s.name, '; ') AS authors,
                     distance
                   FROM vec_papers vp
@@ -91,12 +92,13 @@ def paper_search(
             print("\nSearch results with paper details:")
             print("=" * 80)
             for row in search_results:
-                paper_id, title, keywords, publish_time, venue, authors, distance = row
+                paper_id, title, keywords, publish_time, venue, original_authors, authors, distance = row
                 print(f"Paper ID: {paper_id}")
                 print(f"Title: {title}")
                 print(f"Keywords: {keywords}")
                 print(f"Publish Time: {publish_time}")
                 print(f"Venue: {venue}")
+                print(f"Original Authors: {original_authors}")
                 print(f"Authors: {authors}")
                 print(f"Distance: {distance:.6f}")
                 print("-" * 80)

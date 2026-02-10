@@ -42,12 +42,43 @@ def resolve_scholar_to_author_int(db: sqlite3.Connection, scholar_id_input: str)
     return None
 
 
+def get_author_papers(db: sqlite3.Connection, scholar_id: str, limit: int = 10):
+    """
+    获取学者的论文列表
+    
+    Args:
+        db: 数据库连接
+        scholar_id: 学者ID
+        limit: 返回论文数量上限
+    
+    Returns:
+        论文列表
+    """
+    # 确保 scholar_id 格式正确
+    if not scholar_id.startswith('scholar_'):
+        scholar_id = f'scholar_{scholar_id}'
+    
+    # 查询学者的论文
+    papers = db.execute(
+        """
+        SELECT p.paper_id, p.title, p.venue, p.keywords, p.publish_time, p.original_author
+        FROM papers p
+        JOIN paper_authors pa ON p.paper_id = pa.paper_id
+        WHERE pa.scholar_id = ?
+        LIMIT ?
+        """,
+        [scholar_id, limit]
+    ).fetchall()
+    
+    return papers
+
+
 def author_search(
     db_path: str = r"D:\hjf\academic-recommendation-system\backend\data\papers.db",
     scholar_id: Optional[str] = None,
     top_k: int = 5,
     test_mode: bool = True
-) -> List[Tuple]:
+) -> List[dict]:
     """
     学术学者相似性搜索功能
     
@@ -58,7 +89,7 @@ def author_search(
         test_mode: 是否运行测试并打印结果
     
     Returns:
-        搜索结果列表，每个元素包含学者详情和距离
+        搜索结果列表，每个元素包含学者详情和距离，第一个学者包含其论文列表
     """
     # 连接数据库
     db = sqlite3.connect(db_path)
@@ -104,34 +135,66 @@ def author_search(
             
             return results
         
-        # 如果未提供学者ID，使用默认测试学者（例如数据库中的第一个学者）
-        if scholar_id is None:
-            first_scholar = db.execute("SELECT scholar_id FROM scholars LIMIT 1").fetchone()
-            if first_scholar:
-                scholar_id = first_scholar[0]
-                print(f"传入学者ID为空，此时使用的是默认测试学者: {scholar_id}")
-            else:
-                print("数据库中没有学者数据")
-                return []
-        
         # 执行搜索
         search_results = search_similar_authors(scholar_id, top_k=top_k)
+        
+        # 转换为前端友好的格式
+        formatted_authors = []
+        for i, row in enumerate(search_results):
+            scholar_id_result, name, department, paper_count, llm_explain, distance = row
+            
+            # 构建基本作者信息
+            formatted_author = {
+                "name": name,
+                "department": department,
+                "id": scholar_id_result.split('_')[-1],  # 去掉前缀 'scholar_'
+                "total_paper_count": paper_count,
+                "paper_count_in_results": paper_count,
+                "llm_explain": llm_explain,
+                "search_score": round(1 / (1 + distance), 4),
+                "related_papers": []
+            }
+            
+            # 为第一个作者添加论文列表
+            if i == 0:
+                papers = get_author_papers(db, scholar_id_result)
+                formatted_author["related_papers"] = [
+                    {
+                        "title": paper[1],
+                        "venue": paper[2],
+                        "keywords": paper[3],
+                        "publish_time": paper[4],
+                        "similarity_score": 1.0,  # 直接关联的论文，相似度设为1
+                        "authors": paper[5]
+                    }
+                    for paper in papers
+                ]
+            
+            formatted_authors.append(formatted_author)
         
         # 打印结果（如果在测试模式）
         if test_mode:
             print(f"\n与学者 {scholar_id} 相似的学者搜索结果:")
             print("=" * 80)
-            for i, row in enumerate(search_results):
-                scholar_id_result, name, department, paper_count, llm_explain, distance = row
-                print(f"{i+1}. 学者ID: {scholar_id_result[8:]}")  # 去掉'scholar_'前缀
-                print(f"   姓名: {name}")
-                print(f"   部门: {department}")
-                print(f"   论文数量: {paper_count}")
-                print(f"   LLM 概括: {llm_explain}")
-                print(f"   距离: {distance}")
+            for i, author in enumerate(formatted_authors):
+                print(f"{i+1}. 学者ID: {author['id'][8:]}")  # 去掉'scholar_'前缀
+                print(f"   姓名: {author['name']}")
+                print(f"   部门: {author['department']}")
+                print(f"   论文数量: {author['total_paper_count']}")
+                print(f"   LLM 概括: {author['llm_explain']}")
+                print(f"   搜索分数: {author['search_score']}")
+                
+                # 打印论文列表（如果有）
+                if i == 0 and author['related_papers']:
+                    print(f"   论文列表 ({len(author['related_papers'])} 篇):")
+                    for j, paper in enumerate(author['related_papers']):
+                        print(f"     {j+1}. {paper['title']}")
+                        print(f"        期刊: {paper['venue']}")
+                        print(f"        发表时间: {paper['publish_time']}")
+                
                 print("-" * 80)
         
-        return search_results
+        return formatted_authors
         
     finally:
         # 确保数据库连接关闭
