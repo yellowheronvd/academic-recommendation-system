@@ -25,6 +25,7 @@ class ConversationState(TypedDict):
     messages: Annotated[list, add_messages]
     original_query: Optional[str]  # 原始查询
     query_expansion: Optional[str]  # 查询扩展结果
+    progress: Optional[dict]  # 进度追踪信息：{"step": str, "status": str, "message": str, "data": dict}
                                     
 class RouteState(TypedDict):
     """路由相关状态。"""
@@ -93,6 +94,12 @@ def route_node(state: BaseState) -> BaseState:
     ensure_llms_initialized()
     messages = state["conversation"]["messages"]
     last_user_message = messages[-1].content
+    state["conversation"]["progress"] = {
+        "step": "route_node",
+        "status": "processing",
+        "message": "正在分析用户意图...",
+        "data": {"query": last_user_message}
+    }
     decision, params = intent_detect(last_user_message)
     #验证decision是否为field_search, name_search, ID_search
     if decision not in ['field_search', 'name_search', 'ID_search']:
@@ -109,6 +116,12 @@ def field_search_node(state: BaseState) -> Command[Literal["generate_response_no
     """领域搜索节点：根据用户输入的研究领域进行搜索。"""
     ensure_llms_initialized()
     query = state["conversation"]["messages"][-1].content
+    state["conversation"]["progress"] = {
+        "step": "field_search_node",
+        "status": "processing",
+        "message": f"正在搜索研究领域 '{query}' 的相关学者...",
+        "data": {"query": query}
+    }
     query_expanded,search_results = paper_search(query=query, top_k=20, test_mode=False)
     author_details = author_rerank(paper_results=search_results, original_query=query)
     state["conversation"]["query_expansion"] = query_expanded
@@ -121,6 +134,12 @@ def name_search_node(state: BaseState) -> Command[Literal["route_node", "generat
     """姓名搜索节点：根据用户输入的作者姓名进行搜索。"""
     ensure_llms_initialized()
     name = state["author"]["name"]
+    state["conversation"]["progress"] = {
+        "step": "name_search_node",
+        "status": "processing",
+        "message": f"正在搜索姓名包含 '{name}' 的学者...",
+        "data": {"name": name}
+    }
     search_result = search_author_by_name(author_name=name, top_k=10, test_mode=False)
     if search_result["results"] == [] and search_result["candidates"] == []:
         # 情况2：没有结果，发送 AIMessage 说明查找失败，然后 Interrupt 等待用户新输入
@@ -128,7 +147,7 @@ def name_search_node(state: BaseState) -> Command[Literal["route_node", "generat
         state["search"]["need_selection"] = False
         state["search"]["candidates"] = []
         state["search"]["author_details"] = []
-        # Interrupt 等待用户新输入
+        # Interrupt 等待用户新输入，返回值即为用户的回复
         user_input = interrupt({"type": "search_failed"})
         # 用户输入后，将输入作为新的 HumanMessage 添加到消息历史
         state["conversation"]["messages"].append(HumanMessage(content=user_input))
@@ -163,6 +182,12 @@ def id_search_node(state: BaseState) -> Command[Literal["route_node", "generate_
     """ID搜索节点：根据用户输入的作者ID进行搜索。"""
     ensure_llms_initialized()
     id = state["author"]["id"]
+    state["conversation"]["progress"] = {
+        "step": "id_search_node",
+        "status": "processing",
+        "message": f"正在搜索学工号为 '{id}' 的学者...",
+        "data": {"id": id}
+    }
     # 调用 author_search 函数获取搜索结果
     search_result = author_search(scholar_id=id, top_k=50, test_mode=False)
     if search_result == []:
@@ -186,6 +211,12 @@ def clarification_node(state: BaseState) -> Command[Literal["route_node"]]:
     latest_message = state["conversation"]["messages"][-1]
     if isinstance(latest_message, HumanMessage):
         ensure_llms_initialized()
+        state["conversation"]["progress"] = {
+            "step": "clarification_node",
+            "status": "processing",
+            "message": "正在生成澄清问题...",
+            "data": {"user_input": latest_message.content}
+        }
         # 系统提示词：用于生成澄清问题
         clarification_system = SystemMessage(content="""你是一个专业的学术研究助手，负责帮助用户找到相关领域的学者或特定学者的信息。当用户的输入不够明确或路由模型无法确定用户的具体意图时，你需要生成针对性的澄清问题，引导用户提供更明确的信息。请分析用户的对话，生成相应的澄清问题：
             1. 如果用户输入可能是学者姓名但不完整或模糊（如"张老师"、"李教授"等），请询问用户学者的完整姓名
@@ -216,6 +247,12 @@ def clarification_node(state: BaseState) -> Command[Literal["route_node"]]:
 def generate_response_node(state: BaseState) -> Command[Literal["route_node"]]:
     """生成响应节点：根据用户输入和搜索结果生成最终的响应。"""
     ensure_llms_initialized()
+    state["conversation"]["progress"] = {
+        "step": "generate_response_node",
+        "status": "processing",
+        "message": "正在生成推荐响应...",
+        "data": {"author_count": len(state["search"]["author_details"])}
+    }
     # 获取作者详细信息
     author_details = state["search"]["author_details"][:10]  # 只取前10个
     # 将最近的几条消息提取出来
@@ -286,7 +323,8 @@ if __name__ == "__main__":
             "messages": [HumanMessage(content=user_input)],
             "current_step": None,
             "original_query": None,
-            "query_expansion": None
+            "query_expansion": None,
+            "progress": None
         },
         "route": {
             "route_decision": None
@@ -303,4 +341,9 @@ if __name__ == "__main__":
     }
     # 运行应用
     for event in app.stream(initial_state, config={"configurable": {"thread_id": thread_id}}):
+        if "__interrupt__" in result:
+            # 获取中断信息
+            interrupt_info = result["__interrupt__"]
+            # 恢复执行，传入用户的回复
+            result = app.invoke(Command(resume="用户的新输入"), config={"configurable": {"thread_id": "user_123"}})
         print(event)

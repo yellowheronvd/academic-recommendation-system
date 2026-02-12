@@ -352,6 +352,18 @@
         .left-panel::-webkit-scrollbar-thumb:hover {
             background: #a8a8a8;
         }
+        
+        /* 进度消息样式 */
+        .progress-message {
+            background-color: #e8f5e8;
+            border: 1px solid #c8e6c9;
+            padding: 10px 15px;
+            border-radius: 8px;
+            font-size: 13px;
+            color: #2e7d32;
+            margin: 10px 0;
+            text-align: center;
+        }
     </style>
 </head>
 <body>
@@ -408,14 +420,14 @@
     </div>
     
     <div class="right-panel">
-        <div class="chat-container">
+        <div class="chat-container" id="chatContainer">
             {% for message in chat_history %}
             <div class="message {{ 'user-message' if message.role == 'user' else 'assistant-message' }}">
                 {{ message.content }}
             </div>
             {% endfor %}
         </div>
-        <form class="input-area" action="/search" method="post" onsubmit="showLoading()">
+        <form class="input-area" onsubmit="handleSubmit(event)">
             <input type="text" name="query" id="messageInput" placeholder="Type your message..." required>
             <button type="button" id="newChatButton" class="new-chat-button">新对话</button>
             <button type="submit" id="sendButton">Send</button>
@@ -426,6 +438,9 @@
     </div>
 
     <script>
+        let currentStream = null;
+        let isInterrupted = false;
+        
         function toggleAuthor(element) {
             const authorPapers = element.nextElementSibling;
             const isExpanded = authorPapers.style.maxHeight && authorPapers.style.maxHeight !== '0px';
@@ -459,81 +474,210 @@
             }
         }
         
-        // 完善模拟发送消息功能
-        const sendButton = document.getElementById('sendButton');
-        const newChatButton = document.getElementById('newChatButton');
-        const inputBox = document.getElementById('messageInput');
-        const chatContainer = document.querySelector('.chat-container');
-        
-        sendButton.addEventListener('click', sendMessage);
-        inputBox.addEventListener('keypress', function(e) {
-            if (e.key === 'Enter') {
-                sendMessage();
+        function hideLoading() {
+            const loadingOverlay = document.getElementById('loadingOverlay');
+            if (loadingOverlay) {
+                loadingOverlay.classList.remove('active');
             }
-        });
+        }
         
-        // 新对话按钮事件
-        newChatButton.addEventListener('click', startNewChat);
+        function addMessage(role, content) {
+            const chatContainer = document.getElementById('chatContainer');
+            const messageDiv = document.createElement('div');
+            messageDiv.className = `message ${role === 'user' ? 'user-message' : 'assistant-message'}`;
+            messageDiv.textContent = content;
+            chatContainer.appendChild(messageDiv);
+            chatContainer.scrollTop = chatContainer.scrollHeight;
+        }
         
-        function sendMessage() {
-            const message = inputBox.value.trim();
+        function addProgressMessage(content) {
+            const chatContainer = document.getElementById('chatContainer');
+            const progressDiv = document.createElement('div');
+            progressDiv.className = 'progress-message';
+            progressDiv.textContent = content;
+            chatContainer.appendChild(progressDiv);
+            chatContainer.scrollTop = chatContainer.scrollHeight;
+        }
+        
+        function handleSubmit(event) {
+            event.preventDefault();
+            const message = document.getElementById('messageInput').value.trim();
             if (message) {
-                // 创建用户消息
-                const userMessage = document.createElement('div');
-                userMessage.className = 'message user-message';
-                userMessage.innerHTML = message;
-                
-                // 添加到聊天容器
-                chatContainer.appendChild(userMessage);
+                // 添加用户消息
+                addMessage('user', message);
                 
                 // 清空输入框
-                inputBox.value = '';
+                document.getElementById('messageInput').value = '';
                 
-                // 自动滚动到底部
-                chatContainer.scrollTop = chatContainer.scrollHeight;
+                // 禁用按钮
+                document.getElementById('sendButton').disabled = true;
+                document.getElementById('newChatButton').disabled = true;
                 
-                // 模拟AI响应
-                setTimeout(() => {
-                    const responses = [
-                        "感谢您的查询。我已经处理了您的请求，可以为您提供相关的学术论文。",
-                        "我找到了几篇与您查询相关的论文。您想让我推荐一些特定的作者吗？",
-                        "根据您的兴趣，我建议您查阅这个领域的最新出版物。",
-                        "搜索返回了多个结果。您想按特定时间段或主题进行筛选吗？",
-                        "我可以帮您进一步分析这些论文。您对哪个方面特别感兴趣？"
-                    ];
+                // 显示加载状态
+                showLoading();
+                
+                // 发送请求
+                sendStreamRequest(message);
+            }
+        }
+        
+        function sendStreamRequest(message) {
+            // 构建表单数据
+            const formData = new FormData();
+            formData.append('query', message);
+            
+            // 确定使用哪个端点
+            const endpoint = isInterrupted ? '/resume/stream' : '/search/stream';
+            
+            // 创建流式请求
+            fetch(endpoint, {
+                method: 'POST',
+                body: formData,
+                credentials: 'include'
+            }).then(response => {
+                if (!response.ok) {
+                    throw new Error('Network response was not ok');
+                }
+                
+                const reader = response.body.getReader();
+                const decoder = new TextDecoder();
+                
+                reader.read().then(function processChunk({ done, value }) {
+                    if (done) {
+                        // 完成
+                        hideLoading();
+                        document.getElementById('sendButton').disabled = false;
+                        document.getElementById('newChatButton').disabled = false;
+                        isInterrupted = false;
+                        return;
+                    }
                     
-                    const randomResponse = responses[Math.floor(Math.random() * responses.length)];
+                    // 处理数据
+                    const chunk = decoder.decode(value, { stream: true });
+                    const lines = chunk.split('\n');
                     
-                    const assistantMessage = document.createElement('div');
-                    assistantMessage.className = 'message assistant-message';
-                    assistantMessage.innerHTML = randomResponse;
+                    lines.forEach(line => {
+                        if (line.startsWith('data: ')) {
+                            const dataStr = line.substring(6);
+                            if (dataStr) {
+                                try {
+                                    const data = JSON.parse(dataStr);
+                                    handleStreamData(data);
+                                } catch (e) {
+                                    console.error('Error parsing JSON:', e);
+                                }
+                            }
+                        }
+                    });
                     
-                    chatContainer.appendChild(assistantMessage);
-                    
-                    // 自动滚动到底部
-                    chatContainer.scrollTop = chatContainer.scrollHeight;
-                }, 500);
+                    return reader.read().then(processChunk);
+                });
+            }).catch(error => {
+                console.error('Error:', error);
+                hideLoading();
+                document.getElementById('sendButton').disabled = false;
+                document.getElementById('newChatButton').disabled = false;
+                addMessage('assistant', `抱歉，处理您的请求时出现错误：${error.message}`);
+            });
+        }
+        
+        function handleStreamData(data) {
+            switch (data.type) {
+                case 'progress':
+                    if (data.progress && data.progress.message) {
+                        addProgressMessage(data.progress.message);
+                    }
+                    break;
+                case 'interrupt':
+                    isInterrupted = true;
+                    hideLoading();
+                    document.getElementById('sendButton').disabled = false;
+                    document.getElementById('newChatButton').disabled = false;
+                    // 中断时不需要添加消息，因为消息已经在状态中
+                    break;
+                case 'complete':
+                    if (data.state && data.state.conversation && data.state.conversation.messages) {
+                        // 处理完成后的消息
+                        const messages = data.state.conversation.messages;
+                        // 找到最新的助手消息
+                        for (let i = messages.length - 1; i >= 0; i--) {
+                            if (messages[i].content && typeof messages[i].content === 'string') {
+                                // 检查是否已经存在该消息
+                                const chatContainer = document.getElementById('chatContainer');
+                                const existingMessages = chatContainer.querySelectorAll('.message');
+                                let exists = false;
+                                existingMessages.forEach(msg => {
+                                    if (msg.textContent === messages[i].content) {
+                                        exists = true;
+                                    }
+                                });
+                                if (!exists) {
+                                    addMessage('assistant', messages[i].content);
+                                }
+                                break;
+                            }
+                        }
+                    }
+                    hideLoading();
+                    document.getElementById('sendButton').disabled = false;
+                    document.getElementById('newChatButton').disabled = false;
+                    isInterrupted = false;
+                    break;
+                case 'error':
+                    addMessage('assistant', `抱歉，处理您的请求时出现错误：${data.message}`);
+                    hideLoading();
+                    document.getElementById('sendButton').disabled = false;
+                    document.getElementById('newChatButton').disabled = false;
+                    isInterrupted = false;
+                    break;
             }
         }
         
         function startNewChat() {
-            // 清空聊天记录
-            while (chatContainer.firstChild) {
-                chatContainer.removeChild(chatContainer.firstChild);
-            }
-            
-            // 添加欢迎消息
-            const welcomeMessage = document.createElement('div');
-            welcomeMessage.className = 'message assistant-message';
-            welcomeMessage.innerHTML = 'Hello! 你可以输入想要查询的学者或者研究领域';
-            chatContainer.appendChild(welcomeMessage);
-            
-            // 清空输入框
-            inputBox.value = '';
-            
-            // 自动滚动到底部
-            chatContainer.scrollTop = chatContainer.scrollHeight;
+            // 发送新对话请求
+            fetch('/new_chat', {
+                method: 'POST',
+                credentials: 'include'
+            }).then(response => response.json()).then(data => {
+                if (data.success) {
+                    // 清空聊天记录
+                    const chatContainer = document.getElementById('chatContainer');
+                    while (chatContainer.firstChild) {
+                        chatContainer.removeChild(chatContainer.firstChild);
+                    }
+                    
+                    // 添加欢迎消息
+                    addMessage('assistant', 'Hello! 你可以输入想要查询的学者或者研究领域');
+                    
+                    // 清空输入框
+                    document.getElementById('messageInput').value = '';
+                    
+                    // 重置状态
+                    isInterrupted = false;
+                    if (currentStream) {
+                        currentStream.cancel();
+                        currentStream = null;
+                    }
+                }
+            }).catch(error => {
+                console.error('Error starting new chat:', error);
+            });
         }
+        
+        // 事件监听器
+        document.getElementById('sendButton').addEventListener('click', function() {
+            const event = new Event('submit');
+            document.querySelector('.input-area').dispatchEvent(event);
+        });
+        
+        document.getElementById('messageInput').addEventListener('keypress', function(e) {
+            if (e.key === 'Enter') {
+                const event = new Event('submit');
+                document.querySelector('.input-area').dispatchEvent(event);
+            }
+        });
+        
+        document.getElementById('newChatButton').addEventListener('click', startNewChat);
     </script>
 </body>
 </html>

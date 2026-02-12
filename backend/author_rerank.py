@@ -238,7 +238,7 @@ def author_rerank(
                         "keywords": paper['keywords'],
                         "publish_time": paper['publish_time'],
                         "similarity_score": round(1 / (1 + paper['distance']), 4),
-                        "authors": paper.get('original_authors', '')
+                        "authors": paper.get('original_authors', paper.get('authors', ''))
                     }
                     for paper in author['papers']
                 ]
