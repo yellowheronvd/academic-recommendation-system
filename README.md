@@ -1,10 +1,23 @@
 # 学术推荐系统
 
-#### 介绍
+## 项目简介
+
 针对学校科研中心难以在校外跨学科科研合作中精准匹配校内学者的问题，利用全校师生发表论文数据，构建基于RAG架构的智能推荐系统，提高寻找相关学者的速度和精度。
 
-graph的框架
+## 功能特点
 
+- 📚 **智能论文检索**：基于研究方向关键词进行语义搜索
+- 👨‍🏫 **学者精准推荐**：根据研究领域、学者ID或姓名进行匹配
+- 🎯 **多维度排序**：综合考虑时效性、相关性和论文数量
+- 🌐 **Web界面**：提供直观易用的用户界面
+- 📊 **实时反馈**：流式返回搜索结果和进度信息
+- 🔄 **对话式交互**：支持多轮对话和上下文理解
+
+## 技术架构
+
+项目采用RAG（检索增强生成）架构，结合LangGraph实现复杂的工作流管理。
+
+```mermaid
 graph TD
     A[route_node] --> B[field_search_node]
     A --> C[id_search_node]
@@ -17,101 +30,192 @@ graph TD
     F --> G[generation_node]
     G --> H[feedback]
     H --> A
+```
 
-academic_paper_search.py：
-    def paper_search(
-        db_path: str = r"D:\hjf\academic-recommendation-system\backend\data\papers.db",
-        query_vector: Optional[List[float]] = None,
-        top_k: int = 5,
-        test_mode: bool = True
-    ) -> List[Tuple]:
-    Args:
-        db_path: SQLite 数据库路径
-        query_vector: 查询向量，如果为 None 则使用默认测试向量
-        top_k: 返回结果数量
-        test_mode: 是否运行测试并打印结果
-    Returns:
-        搜索结果列表，每个元素包含论文详情和距离
-    List[Tuple[
-    str,        # paper_id      —— 论文唯一标识符（字符串）
-    str,        # title         —— 论文标题
-    str,        # keywords      —— 关键词（通常为逗号分隔的字符串）
-    str,        # abstract      —— 摘要
-    str,        # authors       —— 作者列表（通常为分号或逗号分隔）
-    str,        # conference    —— 发表会议/期刊名称
-    str,        # year          —— 发表年份（字符串形式，如 "2023"）
-    float       # distance      —— 与查询向量的相似度距离（数值越小越相似）
-    ]]
+### 技术栈
 
-academic_author_search.py：
-    def author_search(
-        db_path: str = r"D:\hjf\academic-recommendation-system\backend\data\papers.db",
-        scholar_id: Optional[str] = None, # 被查询的学者的学工号
-        top_k: int = 5,
-        test_mode: bool = True
-    ) -> List[Tuple]:
-    Args:
-        db_path: SQLite 数据库路径
-        scholar_id: 被查询的学者的学工号，如果为 None 且 test_mode 为 True，则使用默认测试学者
-        top_k: 返回结果数量
-        test_mode: 是否运行测试并打印结果
-    Returns:
-        搜索结果列表，每个元素包含学者详情和距离
-    List[Tuple[
-    str,        # scholar_id    —— 学者唯一标识符（字符串，格式为 'scholar_'+学工号）
-    str,        # name          —— 学者姓名
-    str,        # department    —— 所属院系/部门
-    int,        # paper_count   —— 发表论文数量（整数）
-    text,       # llm_explain   —— 基于LLM的学者介绍（文本）
-    float       # distance      —— 与查询向量的相似度距离（数值越小越相似）
-    ]]
+- **后端**：Python、FastAPI、LangGraph
+- **数据库**：SQLite（使用sqlite-vec扩展支持向量搜索）
+- **前端**：HTML、JavaScript、Jinja2模板
+- **AI技术**：嵌入模型（Embedding）、大语言模型（LLM）
 
-academic_author_search_by_name.py：
-    def search_author_by_name(
-        db_path: str = r"D:\hjf\academic-recommendation-system\backend\data\papers.db",
-        author_name: str = '',
-        top_k: int = 5,
-        test_mode: bool = True
-    ) -> List[Tuple]:
-        """
-        使用作者名称进行模糊查找，返回相似学者
-        
-        Args:
-            db_path: SQLite 数据库路径
-            author_name: 作者名称（支持模糊匹配）
-            top_k: 返回结果数量
-            test_mode: 是否运行测试并打印结果
-        
-        Returns:
-            搜索结果列表，每个元素包含学者详情和距离
-        """
-    List[Tuple[
-    str,        # scholar_id    —— 学者唯一标识符（字符串，格式为 'scholar_'+学工号）
-    str,        # name          —— 学者姓名
-    str,        # department    —— 所属院系/部门
-    int,        # paper_count   —— 发表论文数量（整数）
-    text,       # llm_explain   —— 基于LLM的学者介绍（文本）
-    float       # distance      —— 与查询向量的相似度距离（数值越小越相似）
-    ]]
+## 项目结构
 
-author_rerank.py：
-    def author_rerank(
-        db_path: str,
-        paper_results: List[Tuple],
-        original_query: str = None,
-        time_weight: float = 0.3,
-        relevance_weight: float = 0.5,
-        count_weight: float = 0.2,
-    ) -> List[Dict]:
-    Args:
-        db_path: SQLite 数据库路径
-        paper_results: paper_search 返回的结果列表
-        original_query: 原始查询字符串（expand前的query），用于text_rerank
-        time_weight: 时效性权重
-        relevance_weight: 相关性权重
-        count_weight: 论文数量权重
-    
-    Returns:
-        重排后的作者列表，包含详细的评分信息
+```
+academic-recommendation-system/
+├── backend/              # 后端代码
+│   ├── html_templates/   # Web界面模板
+│   ├── academic_author_search.py          # 学者ID搜索
+│   ├── academic_author_search_by_name.py  # 学者姓名搜索
+│   ├── academic_paper_search.py           # 论文搜索
+│   ├── agent.py                           # LangGraph代理
+│   ├── author_rerank.py                   # 学者排序
+│   ├── embedding.py                       # 文本嵌入
+│   ├── intent_detect.py                   # 意图检测
+│   ├── llm_explain.py                     # LLM解释生成
+│   ├── query_expand.py                    # 查询扩展
+│   ├── web_app.py                         # Web应用
+│   └── run.bat                            # 运行脚本
+├── sqlite-vec/           # SQLite向量搜索扩展
+├── .gitignore
+├── README.md
+└── README.en.md
+```
+
+## 快速开始
+
+### 环境要求
+
+- Python 3.8+
+- SQLite 3.35+
+- 相关Python依赖包
+
+### 安装步骤
+
+1. **克隆仓库**
+
+```bash
+git clone git@gitee.com:yellowjf/academic-recommendation-system.git
+cd academic-recommendation-system
+```
+
+2. **安装依赖**
+
+3. **配置数据库**
+
+- 确保SQLite数据库文件位于`backend/data/papers.db`
+- 如需重新构建数据库，请运行相关数据处理脚本
+
+4. **启动应用**
+
+```bash
+# Linux/Mac
+cd backend
+python web_app.py
+```
+
+5. **访问应用**
+
+打开浏览器访问：`http://114.212.173.90:16787/`
+需要在南京大学校园网环境下访问。
+
+## 使用方法
+
+### Web界面
+
+1. 在搜索框中输入研究领域关键词、学者姓名或ID
+2. 点击搜索按钮
+3. 查看推荐学者列表及其相关论文
+
+## 核心功能模块
+
+### 1. 论文搜索
+
+```python
+def paper_search(
+    db_path: str,                  # SQLite数据库路径
+    query_vector: List[float],     # 查询向量
+    top_k: int = 5,                # 返回结果数量
+    test_mode: bool = True         # 测试模式
+) -> List[Tuple]:
+    # 返回论文搜索结果
+```
+
+### 2. 学者ID搜索
+
+```python
+def author_search(
+    db_path: str,                  # SQLite数据库路径
+    scholar_id: str,               # 学者ID
+    top_k: int = 5,                # 返回结果数量
+    test_mode: bool = True         # 测试模式
+) -> List[Tuple]:
+    # 返回学者搜索结果
+```
+
+### 3. 学者姓名搜索
+
+```python
+def search_author_by_name(
+    db_path: str,                  # SQLite数据库路径
+    author_name: str,              # 学者姓名
+    top_k: int = 5,                # 返回结果数量
+    test_mode: bool = True         # 测试模式
+) -> List[Tuple]:
+    # 返回学者姓名模糊匹配结果
+```
+
+### 4. 学者排序
+
+```python
+def author_rerank(
+    db_path: str,                  # SQLite数据库路径
+    paper_results: List[Tuple],    # 论文搜索结果
+    original_query: str = None,    # 原始查询
+    time_weight: float = 0.3,      # 时效性权重
+    relevance_weight: float = 0.5,  # 相关性权重
+    count_weight: float = 0.2,      # 论文数量权重
+) -> List[Dict]:
+    # 返回排序后的学者列表
+```
+
+## 数据结构
+
+### 论文数据
+
+| 字段名 | 类型 | 描述 |
+|--------|------|------|
+| paper_id | 字符串 | 论文唯一标识符 |
+| title | 字符串 | 论文标题 |
+| keywords | 字符串 | 关键词（逗号分隔） |
+| abstract | 字符串 | 论文摘要 |
+| authors | 字符串 | 作者列表（分号分隔） |
+| conference | 字符串 | 发表会议/期刊名称 |
+| year | 字符串 | 发表年份 |
+
+### 学者数据
+
+| 字段名 | 类型 | 描述 |
+|--------|------|------|
+| scholar_id | 字符串 | 学者唯一标识符 |
+| name | 字符串 | 学者姓名 |
+| department | 字符串 | 所属院系/部门 |
+| paper_count | 整数 | 发表论文数量 |
+| llm_explain | 文本 | 基于LLM的学者介绍 |
+
+## 配置说明
+
+### 数据库配置
+
+默认数据库路径：`backend/data/papers.db`
+
+### Web服务配置
+
+- 主机：0.0.0.0
+- 端口：16787
+- 支持热重载
+
+## 贡献指南
+
+1. **Fork** 本仓库
+2. **创建** 功能分支 (`git checkout -b feature/AmazingFeature`)
+3. **提交** 更改 (`git commit -m 'Add some AmazingFeature'`)
+4. **推送** 到分支 (`git push origin feature/AmazingFeature`)
+5. **开启** Pull Request
+
+## 联系方式
+
+- 项目链接：[https://gitee.com/yellowjf/academic-recommendation-system](https://gitee.com/yellowjf/academic-recommendation-system)
+- 邮箱：502025020158@smail.nju.edu.cn
+
+## 致谢
+
+- 感谢信息管理学院闵超副教授提供的项目支持
+- 感谢熊宇宸，李子冉，孟昭轩同学对项目的贡献
+- 感谢 [sqlite-vec](https://github.com/asg017/sqlite-vec) 提供的向量搜索功能
+- 感谢 LangGraph 团队提供的工作流管理框架
 
 
+---
+
+⭐️ 如果您觉得本项目有帮助，请给它一个星标！
