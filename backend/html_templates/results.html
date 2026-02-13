@@ -277,51 +277,6 @@
             color: #555;
         }
         
-        /* 加载状态样式 */
-        .loading-overlay {
-            position: fixed;
-            top: 50%;
-            left: 50%;
-            transform: translate(-50%, -50%);
-            background-color: rgba(255, 255, 255, 0.9);
-            border-radius: 12px;
-            padding: 30px;
-            box-shadow: 0 4px 20px rgba(0,0,0,0.15);
-            z-index: 9999;
-            opacity: 0;
-            visibility: hidden;
-            transition: opacity 0.3s ease, visibility 0.3s ease;
-            min-width: 250px;
-            text-align: center;
-        }
-        
-        .loading-overlay.active {
-            opacity: 1;
-            visibility: visible;
-        }
-        
-        .loading-spinner {
-            width: 40px;
-            height: 40px;
-            border: 3px solid #f3f3f3;
-            border-top: 3px solid #4361ee;
-            border-radius: 50%;
-            animation: spin 1s linear infinite;
-            margin: 0 auto 15px;
-        }
-        
-        @keyframes spin {
-            0% { transform: rotate(0deg); }
-            100% { transform: rotate(360deg); }
-        }
-        
-        .loading-text {
-            font-size: 14px;
-            color: #333;
-            text-align: center;
-            line-height: 1.4;
-        }
-        
         .input-area button:disabled {
             background-color: #ccc;
             cursor: not-allowed;
@@ -367,14 +322,6 @@
     </style>
 </head>
 <body>
-    <!-- 加载状态指示器 -->
-    <div class="loading-overlay" id="loadingOverlay">
-        <div>
-            <div class="loading-spinner"></div>
-            <div class="loading-text">正在处理您的请求，请稍候...</div>
-        </div>
-    </div>
-    
     <div class="left-panel">
         <div class="query-expansion">Query Expansion</div>
         <div class="query-original">Original query: "{{ original_query }}"</div>
@@ -467,36 +414,116 @@
             }
         }
         
-        function showLoading() {
-            const loadingOverlay = document.getElementById('loadingOverlay');
-            if (loadingOverlay) {
-                loadingOverlay.classList.add('active');
-            }
-        }
-        
-        function hideLoading() {
-            const loadingOverlay = document.getElementById('loadingOverlay');
-            if (loadingOverlay) {
-                loadingOverlay.classList.remove('active');
-            }
-        }
-        
         function addMessage(role, content) {
             const chatContainer = document.getElementById('chatContainer');
             const messageDiv = document.createElement('div');
             messageDiv.className = `message ${role === 'user' ? 'user-message' : 'assistant-message'}`;
-            messageDiv.textContent = content;
+            // HTML-escape content then convert newlines to <br>
+            function escapeHtml(str) {
+                if (!str) return '';
+                return str.replace(/&/g, '&amp;')
+                          .replace(/</g, '&lt;')
+                          .replace(/>/g, '&gt;')
+                          .replace(/"/g, '&quot;')
+                          .replace(/'/g, '&#39;');
+            }
+            const safe = escapeHtml(content).replace(/\r?\n/g, '<br>');
+            messageDiv.innerHTML = safe;
             chatContainer.appendChild(messageDiv);
             chatContainer.scrollTop = chatContainer.scrollHeight;
         }
         
-        function addProgressMessage(content) {
+        function showProgressMessage(content) {
             const chatContainer = document.getElementById('chatContainer');
-            const progressDiv = document.createElement('div');
-            progressDiv.className = 'progress-message';
+            let progressDiv = chatContainer.querySelector('.progress-message');
+            if (!content) {
+                if (progressDiv) progressDiv.remove();
+                return;
+            }
+            if (!progressDiv) {
+                progressDiv = document.createElement('div');
+                progressDiv.className = 'progress-message';
+                chatContainer.appendChild(progressDiv);
+            }
             progressDiv.textContent = content;
-            chatContainer.appendChild(progressDiv);
             chatContainer.scrollTop = chatContainer.scrollHeight;
+        }
+        
+        function updateAuthorResults(authors) {
+            // 更新作者数量
+            const countElement = document.querySelector('.author-results-count');
+            if (countElement) {
+                countElement.textContent = `共 ${authors.length} 位作者`;
+            }
+            
+            // 获取作者列表容器
+            const authorsContainer = document.querySelector('.authors-container');
+            if (!authorsContainer) return;
+            
+            // 清空现有内容
+            authorsContainer.innerHTML = '';
+            
+            // 按相关性分数排序
+            authors.sort((a, b) => (b.search_score || 0) - (a.search_score || 0));
+            
+            // 生成作者列表HTML
+            authors.forEach(author => {
+                // 处理学工号
+                let authorId = author.id || '';
+                if (authorId.startsWith('scholar_')) {
+                    authorId = authorId.split('scholar_')[1];
+                }
+                
+                // 创建作者项
+                const authorItem = document.createElement('div');
+                authorItem.className = 'author-item';
+                authorItem.onclick = function() { toggleAuthor(this); };
+                
+                authorItem.innerHTML = `
+                    <div>
+                        <span class="author-name">${author.name || ''}</span><br>
+                        <span class="author-details">学工号: ${authorId} | 院系: ${author.department || ''}</span><br>
+                        <span class="author-score">相关性分数: ${(author.search_score || 0).toFixed(4)}</span>
+                    </div>
+                    <div class="author-stats">
+                        <span class="author-count">相关论文: ${(author.related_paper_count || 0)} / 总论文: ${author.paper_count || 0}</span>
+                    </div>
+                `;
+                
+                // 创建论文列表容器
+                const authorPapers = document.createElement('div');
+                authorPapers.className = 'author-papers';
+                
+                // 添加作者简介
+                const bioDiv = document.createElement('div');
+                bioDiv.className = 'author-bio';
+                bioDiv.innerHTML = `
+                    <div class="bio-title">作者简介</div>
+                    <div class="bio-content">${author.llm_explain || '暂无简介'}</div>
+                `;
+                authorPapers.appendChild(bioDiv);
+                
+                // 添加论文列表
+                const papers = author.papers || [];
+                papers.forEach(paper => {
+                    const paperItem = document.createElement('div');
+                    paperItem.className = 'paper-item';
+                    paperItem.innerHTML = `
+                        <div class="paper-title">${paper.title || ''}</div>
+                        <div class="paper-meta">
+                            <span class="paper-authors">作者: ${paper.authors || ''}</span>
+                            <span class="paper-year">发布时间: ${paper.year || ''}</span>
+                            <span class="paper-score">相关性分数: ${(paper.similarity_score || 0).toFixed(4)}</span>
+                        </div>
+                        <div class="paper-keywords">关键词: ${paper.keywords || ''}</div>
+                        <div class="paper-venue">期刊/会议: ${paper.venue || ''}</div>
+                    `;
+                    authorPapers.appendChild(paperItem);
+                });
+                
+                authorsContainer.appendChild(authorItem);
+                authorsContainer.appendChild(authorPapers);
+            });
         }
         
         function handleSubmit(event) {
@@ -512,9 +539,6 @@
                 // 禁用按钮
                 document.getElementById('sendButton').disabled = true;
                 document.getElementById('newChatButton').disabled = true;
-                
-                // 显示加载状态
-                showLoading();
                 
                 // 发送请求
                 sendStreamRequest(message);
@@ -541,40 +565,54 @@
                 
                 const reader = response.body.getReader();
                 const decoder = new TextDecoder();
-                
+                let buffer = '';
+
                 reader.read().then(function processChunk({ done, value }) {
                     if (done) {
-                        // 完成
-                        hideLoading();
+                        // 处理残留缓冲区
+                        if (buffer.length) {
+                            processBuffer(buffer);
+                            buffer = '';
+                        }
                         document.getElementById('sendButton').disabled = false;
                         document.getElementById('newChatButton').disabled = false;
                         isInterrupted = false;
                         return;
                     }
-                    
-                    // 处理数据
-                    const chunk = decoder.decode(value, { stream: true });
-                    const lines = chunk.split('\n');
-                    
-                    lines.forEach(line => {
-                        if (line.startsWith('data: ')) {
-                            const dataStr = line.substring(6);
-                            if (dataStr) {
-                                try {
-                                    const data = JSON.parse(dataStr);
-                                    handleStreamData(data);
-                                } catch (e) {
-                                    console.error('Error parsing JSON:', e);
-                                }
-                            }
-                        }
+
+                    // 解码并追加到缓冲区
+                    buffer += decoder.decode(value, { stream: true });
+
+                    // SSE 事件以 "\n\n" 分隔，先分割完整事件，保留残留
+                    const parts = buffer.split('\n\n');
+                    buffer = parts.pop(); // 最后一段可能是不完整的，保留到下一次
+
+                    parts.forEach(eventText => {
+                        processBuffer(eventText);
                     });
-                    
+
                     return reader.read().then(processChunk);
                 });
+
+                function processBuffer(text) {
+                    const lines = text.split('\n');
+                    let dataStr = '';
+                    lines.forEach(line => {
+                        if (line.startsWith('data: ')) {
+                            dataStr += line.substring(6);
+                        }
+                    });
+                    if (dataStr) {
+                        try {
+                            const data = JSON.parse(dataStr);
+                            handleStreamData(data);
+                        } catch (e) {
+                            console.error('Error parsing JSON from SSE event:', e, dataStr);
+                        }
+                    }
+                }
             }).catch(error => {
                 console.error('Error:', error);
-                hideLoading();
                 document.getElementById('sendButton').disabled = false;
                 document.getElementById('newChatButton').disabled = false;
                 addMessage('assistant', `抱歉，处理您的请求时出现错误：${error.message}`);
@@ -585,47 +623,62 @@
             switch (data.type) {
                 case 'progress':
                     if (data.progress && data.progress.message) {
-                        addProgressMessage(data.progress.message);
+                        showProgressMessage(data.progress.message);
+                    }
+                    break;
+                case 'query_expansion':
+                    // 更新查询扩展显示
+                    if (data.original_query !== undefined || data.expanded_query !== undefined) {
+                        document.querySelector('.query-original').textContent = `Original query: "${data.original_query || ''}"`;
+                        document.querySelector('.query-expanded').textContent = `Expanded query: "${data.expanded_query || ''}"`;
+                    }
+                    break;
+                case 'author_results':
+                    // 更新作者结果显示
+                    if (data.authors && Array.isArray(data.authors)) {
+                        updateAuthorResults(data.authors);
+                    }
+                    break;
+                case 'message':
+                    // 处理消息更新
+                    if (data.message && data.message.content) {
+                        const msgType = data.message.type;
+                        const msgContent = data.message.content;
+                        
+                        // 只显示助手消息
+                        if (msgType === 'AIMessage') {
+                            // 检查是否已经存在该消息
+                            const chatContainer = document.getElementById('chatContainer');
+                            const existingMessages = chatContainer.querySelectorAll('.assistant-message');
+                            let exists = false;
+                            existingMessages.forEach(existingMsg => {
+                                if (existingMsg.textContent.trim() === msgContent.trim()) {
+                                    exists = true;
+                                }
+                            });
+                            if (!exists) {
+                                addMessage('assistant', msgContent);
+                            }
+                            // 收到 AIMessage 时，移除进度提示（生成已完成）
+                            showProgressMessage(null);
+                        }
                     }
                     break;
                 case 'interrupt':
                     isInterrupted = true;
-                    hideLoading();
                     document.getElementById('sendButton').disabled = false;
                     document.getElementById('newChatButton').disabled = false;
                     // 中断时不需要添加消息，因为消息已经在状态中
                     break;
                 case 'complete':
-                    if (data.state && data.state.conversation && data.state.conversation.messages) {
-                        // 处理完成后的消息
-                        const messages = data.state.conversation.messages;
-                        // 找到最新的助手消息
-                        for (let i = messages.length - 1; i >= 0; i--) {
-                            if (messages[i].content && typeof messages[i].content === 'string') {
-                                // 检查是否已经存在该消息
-                                const chatContainer = document.getElementById('chatContainer');
-                                const existingMessages = chatContainer.querySelectorAll('.message');
-                                let exists = false;
-                                existingMessages.forEach(msg => {
-                                    if (msg.textContent === messages[i].content) {
-                                        exists = true;
-                                    }
-                                });
-                                if (!exists) {
-                                    addMessage('assistant', messages[i].content);
-                                }
-                                break;
-                            }
-                        }
-                    }
-                    hideLoading();
                     document.getElementById('sendButton').disabled = false;
                     document.getElementById('newChatButton').disabled = false;
                     isInterrupted = false;
+                    // 结束时移除进度提示
+                    showProgressMessage(null);
                     break;
                 case 'error':
                     addMessage('assistant', `抱歉，处理您的请求时出现错误：${data.message}`);
-                    hideLoading();
                     document.getElementById('sendButton').disabled = false;
                     document.getElementById('newChatButton').disabled = false;
                     isInterrupted = false;

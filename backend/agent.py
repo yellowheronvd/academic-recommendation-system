@@ -122,7 +122,7 @@ def field_search_node(state: BaseState) -> Command[Literal["generate_response_no
         "message": f"正在搜索研究领域 '{query}' 的相关学者...",
         "data": {"query": query}
     }
-    query_expanded,search_results = paper_search(query=query, top_k=20, test_mode=False)
+    query_expanded,search_results = paper_search(query=query, top_k=50, test_mode=False)
     author_details = author_rerank(paper_results=search_results, original_query=query)
     state["conversation"]["query_expansion"] = query_expanded
     state["conversation"]["original_query"] = query
@@ -140,7 +140,7 @@ def name_search_node(state: BaseState) -> Command[Literal["route_node", "generat
         "message": f"正在搜索姓名包含 '{name}' 的学者...",
         "data": {"name": name}
     }
-    search_result = search_author_by_name(author_name=name, top_k=10, test_mode=False)
+    search_result = search_author_by_name(author_name=name, top_k=50, test_mode=False)
     if search_result["results"] == [] and search_result["candidates"] == []:
         # 情况2：没有结果，发送 AIMessage 说明查找失败，然后 Interrupt 等待用户新输入
         state["conversation"]["messages"].append(AIMessage(content=f"未找到姓名包含 '{name}' 的学者，请重新检索。"))
@@ -156,8 +156,9 @@ def name_search_node(state: BaseState) -> Command[Literal["route_node", "generat
     elif search_result["need_selection"] == True:
         # 情况3：重名作者，构建候选列表作为 AIMessage 返回，并 Interrupt 等待用户回复
         candidates = search_result["candidates"]
-        candidate_list = "\n".join([
-            f"{c['index']}. 姓名: {c['name']}, 部门: {c['department']}, 论文数量: {c['paper_count']}, 学者ID: {c['scholar_id']}"
+        # 返回的候选列表应该要换行，每个候选之间用空行隔开
+        candidate_list = "\n\n".join([
+            f"{c['index']}. 姓名: {c['name']}, 部门: {c['department']}, 论文数量: {c['paper_count']}, 学者ID: {c['scholar_id']} "
             for c in candidates
         ])
         message = f"找到 {len(candidates)} 个名称包含 '{name}' 的学者，请选择想要查询的学者学工号：\n{candidate_list}"
@@ -272,6 +273,7 @@ def generate_response_node(state: BaseState) -> Command[Literal["route_node"]]:
         2. 搜索到的前10条作者详细信息：{author_details}
         3. 用户的原始输入：{latest_message.content}
         如果用户输入的是领域相关，则总结并推荐最相关的学者作者，如果用户输入的是学工号或姓名，则返回的第一个作者是搜索的作者，其余作者为相关作者，总结第一个作者的研究方向和研究内容。
+        返回结果不要使用latex格式，结果不要带*号，使用自然语言回答。
         """)
     # 调用 LLM 生成响应
     response = llm3.invoke([system_prompt, HumanMessage(content=latest_message.content)])
