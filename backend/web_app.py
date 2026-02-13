@@ -403,7 +403,7 @@ async def search_stream(query: str = Form(...), session_id: str = Cookie(None)):
                         # 检查作者结果
                         search_state = session_data.state.get("search", {})
                         if search_state.get("author_details"):
-                            raw_authors = search_state.get("author_details", [])[:10]
+                            raw_authors = search_state.get("author_details", [])[:50]
                             authors_list = [map_author_for_frontend(a) for a in raw_authors]
                             authors_data = {
                                 "type": "author_results",
@@ -645,7 +645,7 @@ async def resume_stream(query: str = Form(...), session_id: str = Cookie(None)):
                         # 检查作者结果
                         search_state = session_data.state.get("search", {})
                         if search_state.get("author_details"):
-                            raw_authors = search_state.get("author_details", [])[:10]
+                            raw_authors = search_state.get("author_details", [])[:50]
                             authors_list = [map_author_for_frontend(a) for a in raw_authors]
                             authors_data = {
                                 "type": "author_results",

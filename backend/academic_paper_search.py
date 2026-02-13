@@ -46,7 +46,7 @@ def paper_search(
         start_time = time.time()
         
         # 优化的搜索论文函数
-        def search_papers(query_vector, top_k=10):
+        def search_papers(query_vector, top_k=50):
             """搜索论文并返回原 papers 表内容"""
             results = db.execute(
                 """

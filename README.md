@@ -2,7 +2,7 @@
 
 ## 项目简介
 
-针对学校科研中心难以在校外跨学科科研合作中精准匹配校内学者的问题，利用全校师生发表论文数据，构建基于RAG架构的智能推荐系统，提高寻找相关学者的速度和精度。
+针对学校科研中心难以在校外跨学科科研合作中快速精准匹配校内学者的问题，利用全校师生发表论文数据，构建基于RAG架构的智能推荐系统，提高寻找相关学者的速度和精度。
 
 ## 功能特点
 
@@ -25,6 +25,8 @@ graph TD
     A --> E[clarification_node]
     B --> F{results}
     C --> F
+    C --> A
+    D --> A
     D --> F
     E --> A
     F --> G[generation_node]
@@ -152,9 +154,6 @@ def author_rerank(
     db_path: str,                  # SQLite数据库路径
     paper_results: List[Tuple],    # 论文搜索结果
     original_query: str = None,    # 原始查询
-    time_weight: float = 0.3,      # 时效性权重
-    relevance_weight: float = 0.5,  # 相关性权重
-    count_weight: float = 0.2,      # 论文数量权重
 ) -> List[Dict]:
     # 返回排序后的学者列表
 ```
@@ -182,6 +181,13 @@ def author_rerank(
 | department | 字符串 | 所属院系/部门 |
 | paper_count | 整数 | 发表论文数量 |
 | llm_explain | 文本 | 基于LLM的学者介绍 |
+
+### 学者-论文链接数据
+
+| 字段名 | 类型 | 描述 |
+|--------|------|------|
+| scholar_id | 字符串 | 学者唯一标识符 |
+| paper_id | 字符串 | 论文唯一标识符 |
 
 ## 配置说明
 
