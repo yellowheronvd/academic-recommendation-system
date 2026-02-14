@@ -139,7 +139,7 @@ def author_rerank(
                         
                         years_diff = current_year - publish_time
                         # 使用指数衰减函数计算时间衰减因子
-                        decay_rate = 0.1  # 可调节的衰减率
+                        decay_rate = 0.3  # 可调节的衰减率
                         time_decay = math.exp(-decay_rate * years_diff)
                     except (ValueError, TypeError):
                         time_decay = 0.5
@@ -164,32 +164,32 @@ def author_rerank(
                     weighted_base = base_score
                 else:
                     # 高相关论文权重增加20%
-                    weighted_base = base_score * 1.2
+                    weighted_base = base_score * 1.3
                 weighted_base_scores.append(weighted_base)
             total_weighted_base = sum(weighted_base_scores)
             
             # 2. 计算质量调节因子（基于最高相关论文的质量）
             if base_scores:
                 max_base_score = max(base_scores)
-                quality_factor = 0.5 + 0.5 * max_base_score  # 最高相关论文质量越高，因子越大
+                quality_factor = 0.5 + 0.6 * max_base_score  # 最高相关论文质量越高，因子越大
             else:
                 quality_factor = 0
             
             # 3. 计算数量调节因子（使用对数函数，但对低质量论文进行限制）
             if paper_count > 0:
                 # 基础数量因子
-                base_quantity_factor = math.log(paper_count + 1) / math.log(10)
+                base_quantity_factor = math.log(paper_count + 1) / math.log(100)
                 # 根据论文平均质量调整数量因子
                 avg_base_score = sum(base_scores) / len(base_scores)
-                if avg_base_score < 0.3:
+                if avg_base_score < 0.4:
                     # 平均质量低时，数量因子减半
                     quantity_factor = base_quantity_factor * 0.5
                 elif avg_base_score < 0.6:
                     # 平均质量中等时，数量因子保持不变
                     quantity_factor = base_quantity_factor
                 else:
-                    # 平均质量高时，数量因子增加20%
-                    quantity_factor = base_quantity_factor * 1.2
+                    # 平均质量高时，数量因子
+                    quantity_factor = base_quantity_factor
                 quantity_factor = min(quantity_factor, 1.0)  # 最多为1
             else:
                 quantity_factor = 0
