@@ -34,6 +34,25 @@ graph TD
     H --> A
 ```
 
+## 示例
+
+![检索的过程中会实时显示搜索进度](backend/html_templates/示例-搜索中.png)
+![检索完成](backend/html_templates/示例-领域检索结果.png)
+![重名的学者会提供所有匹配的结果](backend/html_templates/示例-重名学者检索.png)
+![学工号检索结果](backend/html_templates/示例-学工号检索.png)
+
+## 功能说明
+
+- **领域检索**：通过qwen-flash对用户输入进行问题转写，使用text-embedding-v4模型进行向量表示，使用qwen3-rerank模型进行精排，并综合考虑论文时效性、相关性和学者数量对结果进行重排得到最终的推荐列表
+  - **HyDE**：利用大语言模型对用户输入进行问题转写，生成假设的介绍
+  - **学者排序**：基于多维度指标（论文相关性、发表时间、论文数量等）对学者进行智能排序
+- **学者检索**：根据学者姓名、ID进行匹配，返回搜索的学者以及相关学者
+  - **姓名检索**：支持模糊匹配，处理重名情况，返回所有匹配的学者
+  - **ID检索**：通过学工号精确匹配，返回指定学者的详细信息
+- **对话式交互**：支持多轮对话，理解上下文，提供连续的搜索体验，并可以开启新的搜索会话
+- **实时进度反馈**：流式返回搜索结果，实时显示搜索进度和耗时
+- **论文详情展示**：展示每篇论文的标题、作者、发表时间、关键词、期刊/会议等信息
+
 ### 技术栈
 
 - **后端**：Python、FastAPI、LangGraph
@@ -53,7 +72,7 @@ academic-recommendation-system/
 │   ├── agent.py                           # LangGraph代理
 │   ├── author_rerank.py                   # 学者排序
 │   ├── embedding.py                       # 文本嵌入
-│   ├── intent_detect.py                   # 意图检测
+│   ├── intent_detect.py                   # 意图识别
 │   ├── llm_explain.py                     # LLM解释生成
 │   ├── query_expand.py                    # 查询扩展
 │   ├── web_app.py                         # Web应用

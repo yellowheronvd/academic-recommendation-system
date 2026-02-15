@@ -74,6 +74,18 @@
             font-size: 13px;
             font-weight: 500;
         }
+        .search-timer {
+            background-color: #fff3cd;
+            color: #856404;
+            padding: 4px 10px;
+            border-radius: 12px;
+            font-size: 13px;
+            font-weight: 500;
+            display: none;
+        }
+        .search-timer.active {
+            display: inline-block;
+        }
         .author-item {
             cursor: pointer;
             padding: 16px;
@@ -98,6 +110,12 @@
             font-weight: 500;
             color: #2c3e50;
             font-size: 15px;
+        }
+        .author-index {
+            color: #999;
+            font-size: 13px;
+            margin-left: 8px;
+            font-weight: 400;
         }
         .author-details {
             color: #666;
@@ -352,6 +370,18 @@
         .left-panel::-webkit-scrollbar-thumb:hover {
             background: #a8a8a8;
         }
+        
+        /* 进度消息样式 */
+        .progress-message {
+            background-color: #e8f5e8;
+            border: 1px solid #c8e6c9;
+            padding: 10px 15px;
+            border-radius: 8px;
+            font-size: 13px;
+            color: #2e7d32;
+            margin: 10px 0;
+            text-align: center;
+        }
     </style>
 </head>
 <body>
@@ -369,14 +399,17 @@
         <div class="query-expanded">Expanded query: "人工智能的应用 机器学习 深度学习 神经网络 自然语言处理 计算机视觉"</div>
         <div class="author-results-header">
             <div class="author-results-title">Author Results</div>
-            <div class="author-results-count">共 7 位作者</div>
+            <div style="display: flex; gap: 10px; align-items: center;">
+                <div class="search-timer" id="searchTimer">搜索用时: 0.00s</div>
+                <div class="author-results-count">共 7 位作者</div>
+            </div>
         </div>
         
         <!-- 包装作者列表项在一个容器中 -->
         <div class="authors-container">
             <div class="author-item" onclick="toggleAuthor(this)">
                 <div>
-                    <span class="author-name">闵超</span><br>
+                    <span class="author-name">闵超<span class="author-index">#1</span></span><br>
                     <span class="author-details">学工号: 2021001 | 院系: 信息管理学院</span><br>
                     <span class="author-score">相关性分数: 0.9876</span>
                 </div>
@@ -386,7 +419,7 @@
             </div>
             <div class="author-papers">
                 <div class="author-bio">
-                    <div class="bio-title">作者简介</div>
+                    <div class="bio-title">学者研究领域</div>
                     <div class="bio-content">闵超教授主要从事自然语言处理、机器学习等领域的研究工作，发表高水平学术论文多篇，主持国家自然科学基金等多个科研项目。</div>
                 </div>
                 <div class="paper-item">
@@ -423,7 +456,7 @@
             
             <div class="author-item" onclick="toggleAuthor(this)">
                 <div>
-                    <span class="author-name">熊宇宸</span><br>
+                    <span class="author-name">熊宇宸<span class="author-index">#2</span></span><br>
                     <span class="author-details">学工号: 2021002 | 院系: 计算机科学学院</span><br>
                     <span class="author-score">相关性分数: 0.9456</span>
                 </div>
@@ -433,7 +466,7 @@
             </div>
             <div class="author-papers">
                 <div class="author-bio">
-                    <div class="bio-title">作者简介</div>
+                    <div class="bio-title">学者研究领域</div>
                     <div class="bio-content">熊宇宸博士专注于医疗诊断领域的人工智能应用研究，在深度学习模型优化方面有深入的研究成果。</div>
                 </div>
                 <div class="paper-item">
@@ -460,7 +493,7 @@
             
             <div class="author-item" onclick="toggleAuthor(this)">
                 <div>
-                    <span class="author-name">李子冉</span><br>
+                    <span class="author-name">李子冉<span class="author-index">#3</span></span><br>
                     <span class="author-details">学工号: 2021003 | 院系: 数据科学学院</span><br>
                     <span class="author-score">相关性分数: 0.9234</span>
                 </div>
@@ -470,7 +503,7 @@
             </div>
             <div class="author-papers">
                 <div class="author-bio">
-                    <div class="bio-title">作者简介</div>
+                    <div class="bio-title">学者研究领域</div>
                     <div class="bio-content">李子冉研究员关注NLP、气候建模及AI伦理等交叉领域，致力于推动负责任的人工智能发展。</div>
                 </div>
                 <div class="paper-item">
@@ -517,7 +550,7 @@
             
             <div class="author-item" onclick="toggleAuthor(this)">
                 <div>
-                    <span class="author-name">孟昭轩</span><br>
+                    <span class="author-name">孟昭轩<span class="author-index">#4</span></span><br>
                     <span class="author-details">学工号: 2021004 | 院系: 人工智能学院</span><br>
                     <span class="author-score">相关性分数: 0.9012</span>
                 </div>
@@ -527,7 +560,7 @@
             </div>
             <div class="author-papers">
                 <div class="author-bio">
-                    <div class="bio-title">作者简介</div>
+                    <div class="bio-title">学者研究领域</div>
                     <div class="bio-content">孟昭轩教授在计算机视觉、量子计算与AI融合等领域有突出贡献，主持多项国家级科研项目。</div>
                 </div>
                 <div class="paper-item">
@@ -584,7 +617,7 @@
 
             <div class="author-item" onclick="toggleAuthor(this)">
                 <div>
-                    <span class="author-name">黄骏飞</span><br>
+                    <span class="author-name">黄骏飞<span class="author-index">#5</span></span><br>
                     <span class="author-details">学工号: 2021005 | 院系: 教育技术学院</span><br>
                     <span class="author-score">相关性分数: 0.8876</span>
                 </div>
@@ -594,7 +627,7 @@
             </div>
             <div class="author-papers">
                 <div class="author-bio">
-                    <div class="bio-title">作者简介</div>
+                    <div class="bio-title">学者研究领域</div>
                     <div class="bio-content">黄骏飞副教授专注于教育技术与人工智能结合的研究，探索个性化学习系统的构建与应用。</div>
                 </div>
                 <div class="paper-item">
@@ -631,7 +664,7 @@
 
             <div class="author-item" onclick="toggleAuthor(this)">
                 <div>
-                    <span class="author-name">路人甲</span><br>
+                    <span class="author-name">路人甲<span class="author-index">#6</span></span><br>
                     <span class="author-details">学工号: 2021006 | 院系: 信息管理学院</span><br>
                     <span class="author-score">相关性分数: 0.8654</span>
                 </div>
@@ -641,7 +674,7 @@
             </div>
             <div class="author-papers">
                 <div class="author-bio">
-                    <div class="bio-title">作者简介</div>
+                    <div class="bio-title">学者研究领域</div>
                     <div class="bio-content">路人甲研究员在生成对抗网络、迁移学习、可解释AI等多个前沿领域均有重要研究成果。</div>
                 </div>
                 <div class="paper-item">
@@ -708,7 +741,7 @@
 
             <div class="author-item" onclick="toggleAuthor(this)">
                 <div>
-                    <span class="author-name">路人乙</span><br>
+                    <span class="author-name">路人乙<span class="author-index">#7</span></span><br>
                     <span class="author-details">学工号: 2021007 | 院系: 统计学院</span><br>
                     <span class="author-score">相关性分数: 0.8432</span>
                 </div>
@@ -718,7 +751,7 @@
             </div>
             <div class="author-papers">
                 <div class="author-bio">
-                    <div class="bio-title">作者简介</div>
+                    <div class="bio-title">学者研究领域</div>
                     <div class="bio-content">路人乙博士专注于时间序列分析、异常检测以及机器学习公平性等统计学与AI交叉领域研究。</div>
                 </div>
                 <div class="paper-item">
@@ -782,8 +815,8 @@
         </div>
         <form class="input-area" action="/search" method="post" onsubmit="showLoading()">
             <input type="text" name="query" id="messageInput" placeholder="Type your message..." required>
-            <button type="button" id="newChatButton" class="new-chat-button">新对话</button>
             <button type="submit" id="sendButton">Send</button>
+            <button type="button" id="newChatButton" class="new-chat-button">新对话</button>
         </form>
         <div class="model-info">
             ℹ️ Model: STILab v2.1 | 信息管理学院闵超课题组 | academic-recommendation-system
@@ -791,6 +824,33 @@
     </div>
 
     <script>
+        let searchStartTime = null;
+        let searchTimerInterval = null;
+        
+        function startSearchTimer() {
+            searchStartTime = Date.now();
+            const timerElement = document.getElementById('searchTimer');
+            timerElement.classList.add('active');
+            
+            searchTimerInterval = setInterval(() => {
+                const elapsed = (Date.now() - searchStartTime) / 1000;
+                timerElement.textContent = `搜索用时: ${elapsed.toFixed(2)}s`;
+            }, 100);
+        }
+        
+        function stopSearchTimer() {
+            if (searchTimerInterval) {
+                clearInterval(searchTimerInterval);
+                searchTimerInterval = null;
+            }
+            if (searchStartTime) {
+                const elapsed = (Date.now() - searchStartTime) / 1000;
+                const timerElement = document.getElementById('searchTimer');
+                timerElement.textContent = `搜索用时: ${elapsed.toFixed(2)}s`;
+                searchStartTime = null;
+            }
+        }
+        
         function toggleAuthor(element) {
             const authorPapers = element.nextElementSibling;
             const isExpanded = authorPapers.style.maxHeight && authorPapers.style.maxHeight !== '0px';
@@ -822,6 +882,7 @@
             if (loadingOverlay) {
                 loadingOverlay.classList.add('active');
             }
+            startSearchTimer();
         }
         
         // 完善模拟发送消息功能
@@ -843,6 +904,8 @@
         function sendMessage() {
             const message = inputBox.value.trim();
             if (message) {
+                startSearchTimer();
+                
                 // 创建用户消息
                 const userMessage = document.createElement('div');
                 userMessage.className = 'message user-message';
@@ -859,6 +922,8 @@
                 
                 // 模拟AI响应
                 setTimeout(() => {
+                    stopSearchTimer();
+                    
                     const responses = [
                         "感谢您的查询。我已经处理了您的请求，可以为您提供相关的学术论文。",
                         "我找到了几篇与您查询相关的论文。您想让我推荐一些特定的作者吗？",
@@ -895,6 +960,11 @@
             
             // 清空输入框
             inputBox.value = '';
+            
+            // 重置计时器显示
+            stopSearchTimer();
+            const timerElement = document.getElementById('searchTimer');
+            timerElement.classList.remove('active');
             
             // 自动滚动到底部
             chatContainer.scrollTop = chatContainer.scrollHeight;

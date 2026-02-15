@@ -74,6 +74,18 @@
             font-size: 13px;
             font-weight: 500;
         }
+        .search-timer {
+            background-color: #fff3cd;
+            color: #856404;
+            padding: 4px 10px;
+            border-radius: 12px;
+            font-size: 13px;
+            font-weight: 500;
+            display: none;
+        }
+        .search-timer.active {
+            display: inline-block;
+        }
         .author-item {
             cursor: pointer;
             padding: 16px;
@@ -98,6 +110,12 @@
             font-weight: 500;
             color: #2c3e50;
             font-size: 15px;
+        }
+        .author-index {
+            color: #999;
+            font-size: 13px;
+            margin-left: 8px;
+            font-weight: 400;
         }
         .author-details {
             color: #666;
@@ -328,7 +346,10 @@
         <div class="query-expanded">Expanded query: "{{ expanded_query }}"</div>
         <div class="author-results-header">
             <div class="author-results-title">Author Results</div>
-            <div class="author-results-count">共 {{ authors|length }} 位作者</div>
+            <div style="display: flex; gap: 10px; align-items: center;">
+                <div class="search-timer" id="searchTimer">搜索用时: 0.00s</div>
+                <div class="author-results-count">共 {{ authors|length }} 位作者</div>
+            </div>
         </div>
         
         <!-- 包装作者列表项在一个容器中 -->
@@ -336,7 +357,7 @@
             {% for author in authors %}
             <div class="author-item" onclick="toggleAuthor(this)">
                 <div>
-                    <span class="author-name">{{ author.name }}</span><br>
+                    <span class="author-name">{{ author.name }}<span class="author-index">#{{ loop.index }}</span></span><br>
                     <span class="author-details">学工号: {{ author.id }} | 院系: {{ author.department }}</span><br>
                     <span class="author-score">相关性分数: {{ "%.4f"|format(author.search_score) }}</span>
                 </div>
@@ -346,7 +367,7 @@
             </div>
             <div class="author-papers">
                 <div class="author-bio">
-                    <div class="bio-title">作者简介</div>
+                    <div class="bio-title">学者研究领域</div>
                     <div class="bio-content">{{ author.llm_explain }}</div>
                 </div>
                 {% for paper in author.papers %}
@@ -376,8 +397,8 @@
         </div>
         <form class="input-area" onsubmit="handleSubmit(event)">
             <input type="text" name="query" id="messageInput" placeholder="Type your message..." required>
-            <button type="button" id="newChatButton" class="new-chat-button">新对话</button>
             <button type="submit" id="sendButton">Send</button>
+            <button type="button" id="newChatButton" class="new-chat-button">新对话</button>
         </form>
         <div class="model-info">
             ℹ️ Model: STILab v2.1 | 信息管理学院闵超课题组 | academic-recommendation-system
@@ -387,6 +408,32 @@
     <script>
         let currentStream = null;
         let isInterrupted = false;
+        let searchStartTime = null;
+        let searchTimerInterval = null;
+        
+        function startSearchTimer() {
+            searchStartTime = Date.now();
+            const timerElement = document.getElementById('searchTimer');
+            timerElement.classList.add('active');
+            
+            searchTimerInterval = setInterval(() => {
+                const elapsed = (Date.now() - searchStartTime) / 1000;
+                timerElement.textContent = `搜索用时: ${elapsed.toFixed(2)}s`;
+            }, 100);
+        }
+        
+        function stopSearchTimer() {
+            if (searchTimerInterval) {
+                clearInterval(searchTimerInterval);
+                searchTimerInterval = null;
+            }
+            if (searchStartTime) {
+                const elapsed = (Date.now() - searchStartTime) / 1000;
+                const timerElement = document.getElementById('searchTimer');
+                timerElement.textContent = `搜索用时: ${elapsed.toFixed(2)}s`;
+                searchStartTime = null;
+            }
+        }
         
         function toggleAuthor(element) {
             const authorPapers = element.nextElementSibling;
@@ -467,7 +514,7 @@
             authors.sort((a, b) => (b.search_score || 0) - (a.search_score || 0));
             
             // 生成作者列表HTML
-            authors.forEach(author => {
+            authors.forEach((author, index) => {
                 // 处理学工号
                 let authorId = author.id || '';
                 if (authorId.startsWith('scholar_')) {
@@ -481,7 +528,7 @@
                 
                 authorItem.innerHTML = `
                     <div>
-                        <span class="author-name">${author.name || ''}</span><br>
+                        <span class="author-name">${author.name || ''}<span class="author-index">#${index + 1}</span></span><br>
                         <span class="author-details">学工号: ${authorId} | 院系: ${author.department || ''}</span><br>
                         <span class="author-score">相关性分数: ${(author.search_score || 0).toFixed(4)}</span>
                     </div>
@@ -494,11 +541,11 @@
                 const authorPapers = document.createElement('div');
                 authorPapers.className = 'author-papers';
                 
-                // 添加作者简介
+                // 添加学者研究领域
                 const bioDiv = document.createElement('div');
                 bioDiv.className = 'author-bio';
                 bioDiv.innerHTML = `
-                    <div class="bio-title">作者简介</div>
+                    <div class="bio-title">学者研究领域</div>
                     <div class="bio-content">${author.llm_explain || '暂无简介'}</div>
                 `;
                 authorPapers.appendChild(bioDiv);
@@ -540,6 +587,9 @@
                 document.getElementById('sendButton').disabled = true;
                 document.getElementById('newChatButton').disabled = true;
                 
+                // 启动计时器
+                startSearchTimer();
+                
                 // 发送请求
                 sendStreamRequest(message);
             }
@@ -577,6 +627,7 @@
                         document.getElementById('sendButton').disabled = false;
                         document.getElementById('newChatButton').disabled = false;
                         isInterrupted = false;
+                        stopSearchTimer();
                         return;
                     }
 
@@ -615,6 +666,7 @@
                 console.error('Error:', error);
                 document.getElementById('sendButton').disabled = false;
                 document.getElementById('newChatButton').disabled = false;
+                stopSearchTimer();
                 addMessage('assistant', `抱歉，处理您的请求时出现错误：${error.message}`);
             });
         }
@@ -668,12 +720,14 @@
                     isInterrupted = true;
                     document.getElementById('sendButton').disabled = false;
                     document.getElementById('newChatButton').disabled = false;
+                    stopSearchTimer();
                     // 中断时不需要添加消息，因为消息已经在状态中
                     break;
                 case 'complete':
                     document.getElementById('sendButton').disabled = false;
                     document.getElementById('newChatButton').disabled = false;
                     isInterrupted = false;
+                    stopSearchTimer();
                     // 结束时移除进度提示
                     showProgressMessage(null);
                     break;
@@ -682,6 +736,7 @@
                     document.getElementById('sendButton').disabled = false;
                     document.getElementById('newChatButton').disabled = false;
                     isInterrupted = false;
+                    stopSearchTimer();
                     break;
             }
         }
@@ -711,6 +766,11 @@
                         currentStream.cancel();
                         currentStream = null;
                     }
+                    
+                    // 重置计时器显示
+                    stopSearchTimer();
+                    const timerElement = document.getElementById('searchTimer');
+                    timerElement.classList.remove('active');
                 }
             }).catch(error => {
                 console.error('Error starting new chat:', error);
