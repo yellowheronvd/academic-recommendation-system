@@ -22,7 +22,7 @@ graph TD
     A[route_node] --> B[field_search_node]
     A --> C[id_search_node]
     A --> D[name_search_node]
-    A --> E[clarification_node]
+    A --> E[dialogue_node]
     B --> F{results}
     C --> F
     C --> A
@@ -79,8 +79,7 @@ academic-recommendation-system/
 │   └── run.bat                            # 运行脚本
 ├── sqlite-vec/           # SQLite向量搜索扩展
 ├── .gitignore
-├── README.md
-└── README.en.md
+└── README.md
 ```
 
 ## 快速开始

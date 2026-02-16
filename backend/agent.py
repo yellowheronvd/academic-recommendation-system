@@ -29,7 +29,7 @@ class ConversationState(TypedDict):
                                     
 class RouteState(TypedDict):
     """路由相关状态。"""
-    route_decision: Optional[str]  # 路由决策结果：'field_search', 'name_search', 'id_search','need_clarification'
+    route_decision: Optional[str]  # 路由决策结果：'field_search', 'name_search', 'id_search','dialogue'
 
 class SearchState(TypedDict):
     """搜索相关状态。"""
@@ -101,9 +101,9 @@ def route_node(state: BaseState) -> BaseState:
         "data": {"query": last_user_message}
     }
     decision, params = intent_detect(last_user_message)
-    #验证decision是否为field_search, name_search, ID_search
+    #验证decision是否为field_search, name_search, ID_search, dialogue
     if decision not in ['field_search', 'name_search', 'ID_search']:
-        decision = 'need_clarification'
+        decision = 'dialogue'
     state["route"]["route_decision"] = decision
     if decision == 'name_search':
         state["author"]["name"] = params.get('name') if isinstance(params, dict) else params
@@ -205,38 +205,46 @@ def id_search_node(state: BaseState) -> Command[Literal["route_node", "generate_
         state["search"]["author_details"] = search_result
         return Command(goto="generate_response_node", update=state)
         
-@traceable(run_type="tool", name="Clarification Node")
-def clarification_node(state: BaseState) -> Command[Literal["route_node"]]:
-    """澄清节点：处理用户的澄清请求。"""
-    # 从消息历史中提取最新的 HumanMessage
-    latest_message = state["conversation"]["messages"][-1]
+@traceable(run_type="tool", name="Dialogue Node")
+def dialogue_node(state: BaseState) -> Command[Literal["route_node"]]:
+    """对话节点：处理用户的一般对话请求。"""
+    ensure_llms_initialized()
+    messages = state["conversation"]["messages"]
+    latest_message = messages[-1]
     if isinstance(latest_message, HumanMessage):
-        ensure_llms_initialized()
         state["conversation"]["progress"] = {
-            "step": "clarification_node",
+            "step": "dialogue_node",
             "status": "processing",
             "message": "正在生成澄清问题...",
             "data": {"user_input": latest_message.content}
         }
         # 系统提示词：用于生成澄清问题
-        clarification_system = SystemMessage(content="""你是一个专业的学术研究助手，负责帮助用户找到相关领域的学者或特定学者的信息。当用户的输入不够明确或路由模型无法确定用户的具体意图时，你需要生成针对性的澄清问题，引导用户提供更明确的信息。请分析用户的对话，生成相应的澄清问题：
-            1. 如果用户输入可能是学者姓名但不完整或模糊（如"张老师"、"李教授"等），请询问用户学者的完整姓名
-            2. 如果用户输入可能是学工号但格式不明确或不完整，请询问用户完整的学工号
-            3. 如果用户输入可能是研究领域但过于宽泛或模糊（如"人工智能"、"文学研究"等），请询问用户更具体的研究方向
-            4. 如果用户输入完全无法理解或与学术搜索无关：
-            - 请友好地引导用户提供与学术搜索相关的信息
-            - 例如："我是一个学术研究助手，可以帮您找到特定学者或相关研究领域的学者信息。请问您是想查找特定学者（请提供姓名或学工号），还是想了解某个研究领域的学者（请提供具体研究方向）？"
-            请确保你的澄清问题：
-            - 简洁明了，直接针对用户的输入
-            - 保持专业、友好的语气
-            - 提供具体的示例，帮助用户理解如何回答
-            - 不要包含任何与任务无关的信息
-            """)
-        clarification_human = HumanMessage(content=latest_message.content)
-        clarification_response = llm2.invoke([clarification_system, clarification_human])
-        clarification_question = clarification_response.content.strip()
-        state["conversation"]["messages"].append(AIMessage(content=clarification_question))
-        user_response = interrupt({"type": "clarification"})
+        dialogue_system = SystemMessage(content="""你是一个学术推荐系统的智能助手，你的任务是回答用户的一般对话请求，包括但不限于：
+
+            1. 询问推荐系统的功能
+            2. 询问推荐系统的使用方法
+            3. 其他一般性问题
+
+            系统的主要功能：
+            - 智能论文检索：基于研究方向关键词语义拓展后进行搜索
+            - 学者精准推荐：根据研究领域、学者ID或姓名进行匹配
+            - 多维度排序：综合考虑时效性、相关性和论文数量对学者结果进行智能排序
+            - 对话式交互：支持多轮对话和上下文理解，提供连续的搜索体验
+            - 实时进度反馈：流式返回搜索结果，实时显示搜索进度和耗时
+            - 论文详情展示：展示每篇论文的标题、作者、发表时间、关键词、期刊/会议等信息
+
+            具体检索方式：
+            - 领域检索：输入研究领域关键词，系统会进行语义搜索、向量表示和精排，综合考虑论文时效性、相关性和学者数量，返回最相关的学者列表
+            - 姓名检索：支持模糊匹配，处理重名情况，返回所有匹配的学者供选择
+            - ID检索：通过学工号精确匹配，返回指定学者的详细信息及相关学者
+
+            请用友好、专业的语气回答用户问题，并引导用户使用系统的搜索功能。""")
+
+        # 将所有消息历史传递给 LLM，让它能够理解完整的对话上下文
+        dialogue_response = llm2.invoke([dialogue_system] + messages)
+        dialogue_question = dialogue_response.content.strip()
+        state["conversation"]["messages"].append(AIMessage(content=dialogue_question))
+        user_response = interrupt({"type": "dialogue"})
         state["conversation"]["messages"].append(HumanMessage(content=user_response))
         return Command[Literal['route_node']](goto="route_node", update=state)
     else:

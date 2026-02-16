@@ -39,6 +39,11 @@ def intent_detect(message: str):
                 "required": ["name"]
             } 
         }, 
+        { 
+            "name": "dialogue", 
+            "description": "当用户需要与助手进行对话时使用此工具。", 
+            "parameters": {}
+        },
     ]     
     import json
     tools_string = json.dumps(tools,ensure_ascii=False) 
@@ -48,10 +53,12 @@ def intent_detect(message: str):
     1. 如果用户明确提到了具体的学者姓名（如"张三"、"李某某老师"、"王xx教授"等），分类为 "name_search"
     2. 如果用户输入的是学工号（如"MG1436029"、"0102002"、"MF103301"、"DG0414018"等），通常为一串数字或字母加数字，分类为 "ID_search"
     3. 如果用户描述了具体的研究方向或技术名称（如"我想找机器学习领域的老师"、"生物信息学"、"鲁迅文学研究"、"姓名消歧"等）,，注意历史人物姓名文学作者姓名等不属于学者姓名应该属于研究方向或领域，分类为 "field_search"
+    4. 如果用户的需求不需要进行检索，分类为"dialogue"
     可选行动：
     - ID_search: 根据学工号检索
     - field_search: 根据用户描述的研究方向或领域进行检索
     - name_search: 根据姓名检索
+    - dialogue: 与助手进行对话
     The tools you can use are as follows:
     {tools_string}
     Response in INTENT_MODE."""
@@ -98,8 +105,8 @@ def intent_detect(message: str):
         decision = 'ID_search'
     elif 'field_search' in str(res):
         decision = 'field_search'
-    elif 'need_clarification' in str(res):
-        decision = 'need_clarification'
+    elif 'dialogue' in str(res):
+        decision = 'dialogue'
     else:
         try:
             decision = res.get('tool_call')[0].get('name')
