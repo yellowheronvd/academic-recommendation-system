@@ -58,13 +58,14 @@ def get_author_papers(db: sqlite3.Connection, scholar_id: str, limit: int = 20):
     if not scholar_id.startswith('scholar_'):
         scholar_id = f'scholar_{scholar_id}'
     
-    # 查询学者的论文
+    # 查询学者的论文，按发表时间降序排序获取最新的论文
     papers = db.execute(
         """
         SELECT p.paper_id, p.title, p.venue, p.keywords, p.publish_time, p.original_author
         FROM papers p
         JOIN paper_authors pa ON p.paper_id = pa.paper_id
         WHERE pa.scholar_id = ?
+        ORDER BY p.publish_time DESC
         LIMIT ?
         """,
         [scholar_id, limit]
