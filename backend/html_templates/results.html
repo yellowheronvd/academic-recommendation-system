@@ -283,13 +283,19 @@
         .new-chat-button:hover {
             background-color: #218838;
         }
-        .model-info {
-            text-align: left;
-            padding: 0 0 12px 0;
-            color: #757575;
-            font-size: 14px;
-            border-bottom: 1px solid #eee;
+        .system-title {
+            font-size: 18px;
+            font-weight: 600;
+            color: #2c3e50;
             margin-bottom: 16px;
+        }
+        
+        .model-info {
+            text-align: center;
+            padding: 12px 0;
+            color: #757575;
+            font-size: 13px;
+            border-top: 1px solid #eee;
         }
         .paper-count {
             font-size: 13px;
@@ -598,7 +604,7 @@
         <div class="help-modal-content">
             <div class="help-modal-title">系统使用说明</div>
             <div class="help-content">
-                <p>欢迎使用南大学者科研画像与推荐系统！本项目由南京大学信息管理学院闵超课题组出品</p>   
+                <p>欢迎使用南大学者科研画像与推荐系统！本项目由南京大学信息管理学院闵超课题组出品，本系统需要在南京大学校园网环境下使用</p>   
                 
                 <h3>使用方法</h3>
                 <ul>
@@ -660,9 +666,7 @@
     </div>
     
     <div class="left-panel">
-        <div class="model-info">
-            ℹ️ Model: STILab v2.1 | 信息管理学院闵超课题组出品 | 南大学者科研画像与推荐系统(内测版) | 数据更新至2024年 
-        </div>
+        <div class="system-title">南大学者科研画像与推荐系统(内测版)</div>
         <div class="query-expansion">Query Expansion</div>
         <div class="query-original">Original query: "{{ original_query }}"</div>
         <div class="query-expanded">Expanded query: "{{ expanded_query }}"</div>
@@ -722,6 +726,9 @@
             <button type="submit" id="sendButton">Send</button>
             <button type="button" id="newChatButton" class="new-chat-button">新对话</button>
         </form>
+        <div class="model-info">
+            ℹ️ Model: STILab v2.1 | 信息管理学院闵超课题组出品 | 数据更新至2024年
+        </div>
     </div>
 
     <script>
@@ -815,11 +822,23 @@
             chatContainer.scrollTop = chatContainer.scrollHeight;
         }
         
-        function updateAuthorResults(authors) {
+        function updateAuthorResults(authors, routeDecision) {
             // 更新作者数量
             const countElement = document.querySelector('.author-results-count');
             if (countElement) {
                 countElement.textContent = `共 ${authors.length} 位作者`;
+            }
+            
+            // 更新标题
+            const titleElement = document.querySelector('.author-results-title');
+            if (titleElement) {
+                if (routeDecision === 'field_search') {
+                    titleElement.textContent = '南京大学在此领域的学者有：';
+                } else if (routeDecision === 'name_search' || routeDecision === 'id_search') {
+                    titleElement.textContent = '南京大学与此学者研究相似的学者有：';
+                } else {
+                    titleElement.textContent = 'Author Results';
+                }
             }
             
             // 获取作者列表容器
@@ -1007,7 +1026,7 @@
                 case 'author_results':
                     // 更新作者结果显示
                     if (data.authors && Array.isArray(data.authors)) {
-                        updateAuthorResults(data.authors);
+                        updateAuthorResults(data.authors, data.route_decision);
                     }
                     break;
                 case 'message':

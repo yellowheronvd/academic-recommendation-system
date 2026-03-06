@@ -414,9 +414,11 @@ async def search_stream(query: str = Form(...), session_id: str = Cookie(None)):
                         if search_state.get("author_details"):
                             raw_authors = search_state.get("author_details", [])[:50]
                             authors_list = [map_author_for_frontend(a) for a in raw_authors]
+                            route_state = session_data.state.get("route", {})
                             authors_data = {
                                 "type": "author_results",
-                                "authors": authors_list
+                                "authors": authors_list,
+                                "route_decision": route_state.get("route_decision")
                             }
                             try:
                                 authors_key = json.dumps(authors_list, ensure_ascii=False)
@@ -656,9 +658,11 @@ async def resume_stream(query: str = Form(...), session_id: str = Cookie(None)):
                         if search_state.get("author_details"):
                             raw_authors = search_state.get("author_details", [])[:50]
                             authors_list = [map_author_for_frontend(a) for a in raw_authors]
+                            route_state = session_data.state.get("route", {})
                             authors_data = {
                                 "type": "author_results",
-                                "authors": authors_list
+                                "authors": authors_list,
+                                "route_decision": route_state.get("route_decision")
                             }
                             try:
                                 authors_key = json.dumps(authors_list, ensure_ascii=False)
