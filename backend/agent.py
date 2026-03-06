@@ -273,7 +273,7 @@ def generate_response_node(state: BaseState) -> Command[Literal["route_node"]]:
         2. 搜索到的前10条作者详细信息：{author_details}
         3. 用户的原始输入：{latest_message.content}
         如果用户输入的是领域相关，则总结并推荐最相关的学者作者，如果用户输入的是学工号或姓名，则返回的第一个作者是搜索的作者，其余作者为相关作者，总结第一个作者的研究方向和研究内容。
-        返回结果不要使用latex格式，结果不要带*号，使用自然语言回答。
+        返回结果不要使用latex格式，结果不要带**，使用自然语言回答。
         """)
     # 调用 LLM 生成响应
     response = llm3.invoke([system_prompt, HumanMessage(content=latest_message.content)])

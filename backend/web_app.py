@@ -1,17 +1,25 @@
 from fastapi import FastAPI, Request, Form, Cookie
 from fastapi.templating import Jinja2Templates
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import RedirectResponse, StreamingResponse
+from fastapi.responses import RedirectResponse, StreamingResponse, JSONResponse
 from langchain_core.messages import HumanMessage, AIMessage, SystemMessage
 from langgraph.types import Command
 import json
 import os
 import asyncio
 import uuid
+from datetime import datetime
+
+try:
+    import openpyxl
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, Alignment, PatternFill
+    EXCEL_AVAILABLE = True
+except ImportError:
+    EXCEL_AVAILABLE = False
 
 # 导入LangGraph应用实例
 from agent import app as langgraph_app
-
 
 def serialize_state(state):
     """将状态转换为可JSON序列化的格式"""
@@ -24,6 +32,7 @@ def serialize_state(state):
             serialized[key] = {}
             for conv_key, conv_value in value.items():
                 if conv_key == "messages" and isinstance(conv_value, list):
+                    # 将消息对象转换为字典
                     serialized[key][conv_key] = []
                     for msg in conv_value:
                         if isinstance(msg, (HumanMessage, AIMessage, SystemMessage)):
@@ -37,37 +46,39 @@ def serialize_state(state):
                     serialized[key][conv_key] = conv_value
         else:
             serialized[key] = value
+    
     return serialized
 
 
-def map_authors_for_frontend(authors: list) -> list:
-    """批量映射作者数据（同步版本）"""
-    return [_map_author_for_frontend_sync(a) for a in authors]
-
-
-def _map_author_for_frontend_sync(author: dict) -> dict:
-    """同步版本的作者数据映射"""
+def map_author_for_frontend(author: dict) -> dict:
+    """将后端作者数据映射为前端模板期望的字段名和结构。"""
+    # 有些后端字段名不一致，统一到前端期望的字段
     mapped = {}
     mapped['name'] = author.get('name') or author.get('姓名') or ''
+    # id 可能已经没有前缀，也可能是 scholar_xxx 格式
     raw_id = author.get('id') or author.get('scholar_id') or ''
     if isinstance(raw_id, str) and raw_id.startswith('scholar_'):
         mapped['id'] = raw_id.split('scholar_')[-1]
     else:
         mapped['id'] = raw_id
     mapped['department'] = author.get('department') or ''
+    # search_score 可能为字符串或数字
     try:
         mapped['search_score'] = float(author.get('search_score') or author.get('score') or 0)
     except Exception:
         mapped['search_score'] = 0.0
+    # 总论文数与匹配到的相关论文数
     mapped['paper_count'] = author.get('total_paper_count') or author.get('paper_count') or author.get('paper_count_in_results') or 0
     related_papers = author.get('related_papers') or author.get('papers') or []
     mapped['related_paper_count'] = len(related_papers)
     mapped['llm_explain'] = author.get('llm_explain') or author.get('explain') or ''
+    # map papers
     papers = []
     for p in related_papers:
         paper = {}
         paper['title'] = p.get('title') or ''
         paper['authors'] = p.get('authors') or p.get('original_authors') or ''
+        # year 可能存储在 publish_time 字段
         pub = p.get('publish_time') or p.get('year') or ''
         paper['year'] = str(pub)
         paper['similarity_score'] = p.get('similarity_score') or p.get('similarity') or 0
@@ -195,13 +206,14 @@ async def search_stream(query: str = Form(...), session_id: str = Cookie(None)):
                         try:
                             prog_key = json.dumps(progress, ensure_ascii=False)
                             if session_data.last_sent.get("progress") != prog_key:
-                                data_str = json.dumps(data, ensure_ascii=False)
-                                yield f"data: {data_str}\n\n"
+                                yield f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
                                 session_data.last_sent["progress"] = prog_key
                             await asyncio.sleep(0.1)
                         except BrokenPipeError:
+                            # 前端断开连接，停止发送
                             return
                         except Exception:
+                            # 其他错误，继续执行
                             pass
 
                     # 如果当前节点是 generate_response_node，但 node_updates 没有 progress，主动发送进度提示
@@ -220,9 +232,27 @@ async def search_stream(query: str = Form(...), session_id: str = Cookie(None)):
                     except Exception:
                         pass
 
+                    # 如果当前节点是 generate_response_node，但 node_updates 没有 progress，主动发送进度提示
+                    try:
+                        if node_name == "generate_response_node":
+                            # 若 node_updates 中无 progress 或未发送过相同内容，则发送默认进度
+                            has_progress_in_updates = "conversation" in node_updates and "progress" in node_updates.get("conversation", {})
+                            default_progress = {"step": "generate_response_node", "status": "processing", "message": "正在生成推荐响应...", "data": {"author_count": None}}
+                            prog_key = json.dumps(default_progress["message"], ensure_ascii=False)
+                            if (not has_progress_in_updates) and session_data.last_sent.get("progress") != prog_key:
+                                payload = json.dumps({"type": "progress", "node": node_name, "progress": default_progress}, ensure_ascii=False)
+                                yield f"data: {payload}\n\n"
+                                session_data.last_sent["progress"] = prog_key
+                                await asyncio.sleep(0.1)
+                    except BrokenPipeError:
+                        return
+                    except Exception:
+                        pass
+                    
                     # 发送消息更新
                     if "conversation" in node_updates and "messages" in node_updates["conversation"]:
                         messages = node_updates["conversation"]["messages"]
+                        # 只发送最新的消息
                         if messages:
                             latest_msg = messages[-1]
                             if isinstance(latest_msg, (HumanMessage, AIMessage, SystemMessage)):
@@ -246,15 +276,16 @@ async def search_stream(query: str = Form(...), session_id: str = Cookie(None)):
                             try:
                                 msg_key = (msg_data["message"]["type"], msg_data["message"]["content"])
                                 if session_data.last_sent.get("message") != msg_key:
-                                    data_str = json.dumps(msg_data, ensure_ascii=False)
-                                    yield f"data: {data_str}\n\n"
+                                    yield f"data: {json.dumps(msg_data, ensure_ascii=False)}\n\n"
                                     session_data.last_sent["message"] = msg_key
                                 await asyncio.sleep(0.1)
                             except BrokenPipeError:
+                                # 前端断开连接，停止发送
                                 return
                             except Exception:
+                                # 其他错误，继续执行
                                 pass
-
+                    
                     # 处理中断
                     if "__interrupt__" in node_updates:
                         data = {
@@ -263,12 +294,13 @@ async def search_stream(query: str = Form(...), session_id: str = Cookie(None)):
                             "interrupt": node_updates["__interrupt__"]
                         }
                         try:
-                            data_str = json.dumps(data, ensure_ascii=False)
-                            yield f"data: {data_str}\n\n"
+                            yield f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
                             await asyncio.sleep(0.1)
                         except BrokenPipeError:
+                            # 前端断开连接，停止发送
                             return
                         except Exception:
+                            # 其他错误，继续执行
                             pass
                     
                     # 保存当前状态
@@ -332,8 +364,7 @@ async def search_stream(query: str = Form(...), session_id: str = Cookie(None)):
                             try:
                                 msg_key = (msg_payload["message"]["type"], msg_payload["message"]["content"])
                                 if session_data.last_sent.get("message") != msg_key:
-                                    data_str = json.dumps(msg_payload, ensure_ascii=False)
-                                    yield f"data: {data_str}\n\n"
+                                    yield f"data: {json.dumps(msg_payload, ensure_ascii=False)}\n\n"
                                     session_data.last_sent["message"] = msg_key
                                 await asyncio.sleep(0.1)
                             except BrokenPipeError:
@@ -352,8 +383,7 @@ async def search_stream(query: str = Form(...), session_id: str = Cookie(None)):
                             try:
                                 prog_key = json.dumps(progress, ensure_ascii=False)
                                 if session_data.last_sent.get("progress") != prog_key:
-                                    data_str = json.dumps(prog_payload, ensure_ascii=False)
-                                    yield f"data: {data_str}\n\n"
+                                    yield f"data: {json.dumps(prog_payload, ensure_ascii=False)}\n\n"
                                     session_data.last_sent["progress"] = prog_key
                                 await asyncio.sleep(0.1)
                             except BrokenPipeError:
@@ -371,8 +401,7 @@ async def search_stream(query: str = Form(...), session_id: str = Cookie(None)):
                             try:
                                 qkey = (query_exp_data["original_query"], query_exp_data["expanded_query"])
                                 if session_data.last_sent.get("query_expansion") != qkey:
-                                    data_str = json.dumps(query_exp_data, ensure_ascii=False)
-                                    yield f"data: {data_str}\n\n"
+                                    yield f"data: {json.dumps(query_exp_data, ensure_ascii=False)}\n\n"
                                     session_data.last_sent["query_expansion"] = qkey
                                 await asyncio.sleep(0.1)
                             except BrokenPipeError:
@@ -384,7 +413,7 @@ async def search_stream(query: str = Form(...), session_id: str = Cookie(None)):
                         search_state = session_data.state.get("search", {})
                         if search_state.get("author_details"):
                             raw_authors = search_state.get("author_details", [])[:50]
-                            authors_list = map_authors_for_frontend(raw_authors)
+                            authors_list = [map_author_for_frontend(a) for a in raw_authors]
                             authors_data = {
                                 "type": "author_results",
                                 "authors": authors_list
@@ -392,27 +421,26 @@ async def search_stream(query: str = Form(...), session_id: str = Cookie(None)):
                             try:
                                 authors_key = json.dumps(authors_list, ensure_ascii=False)
                                 if session_data.last_sent.get("authors") != authors_key:
-                                    data_str = json.dumps(authors_data, ensure_ascii=False)
-                                    yield f"data: {data_str}\n\n"
+                                    yield f"data: {json.dumps(authors_data, ensure_ascii=False)}\n\n"
                                     session_data.last_sent["authors"] = authors_key
                                 await asyncio.sleep(0.1)
                             except BrokenPipeError:
                                 return
                             except Exception:
                                 pass
-
+            
             # 发送完成信号
-            serialized = serialize_state(session_data.state)
             data = {
                 "type": "complete",
-                "state": serialized
+                "state": serialize_state(session_data.state)
             }
             try:
-                data_str = json.dumps(data, ensure_ascii=False)
-                yield f"data: {data_str}\n\n"
+                yield f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
             except BrokenPipeError:
+                # 前端断开连接，停止发送
                 return
             except Exception:
+                # 其他错误，继续执行
                 pass
         except Exception as e:
             data = {
@@ -420,11 +448,12 @@ async def search_stream(query: str = Form(...), session_id: str = Cookie(None)):
                 "message": str(e)
             }
             try:
-                data_str = json.dumps(data, ensure_ascii=False)
-                yield f"data: {data_str}\n\n"
+                yield f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
             except BrokenPipeError:
+                # 前端断开连接，停止发送
                 return
             except Exception:
+                # 其他错误，继续执行
                 pass
     
     return StreamingResponse(
@@ -451,7 +480,7 @@ async def resume_stream(query: str = Form(...), session_id: str = Cookie(None)):
         try:
             # 配置
             config = {"configurable": {"thread_id": session_data.thread_id}}
-
+            
             # 流式执行
             for event in langgraph_app.stream(Command(resume=query), config=config, stream_mode="updates"):
                 for node_name, node_updates in event.items():
@@ -466,18 +495,20 @@ async def resume_stream(query: str = Form(...), session_id: str = Cookie(None)):
                         try:
                             prog_key = json.dumps(progress, ensure_ascii=False)
                             if session_data.last_sent.get("progress") != prog_key:
-                                data_str = json.dumps(data, ensure_ascii=False)
-                                yield f"data: {data_str}\n\n"
+                                yield f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
                                 session_data.last_sent["progress"] = prog_key
                             await asyncio.sleep(0.1)
                         except BrokenPipeError:
+                            # 前端断开连接，停止发送
                             return
                         except Exception:
+                            # 其他错误，继续执行
                             pass
-
+                    
                     # 发送消息更新
                     if "conversation" in node_updates and "messages" in node_updates["conversation"]:
                         messages = node_updates["conversation"]["messages"]
+                        # 只发送最新的消息
                         if messages:
                             latest_msg = messages[-1]
                             if isinstance(latest_msg, (HumanMessage, AIMessage, SystemMessage)):
@@ -501,15 +532,16 @@ async def resume_stream(query: str = Form(...), session_id: str = Cookie(None)):
                             try:
                                 msg_key = (msg_data["message"]["type"], msg_data["message"]["content"])
                                 if session_data.last_sent.get("message") != msg_key:
-                                    data_str = json.dumps(msg_data, ensure_ascii=False)
-                                    yield f"data: {data_str}\n\n"
+                                    yield f"data: {json.dumps(msg_data, ensure_ascii=False)}\n\n"
                                     session_data.last_sent["message"] = msg_key
                                 await asyncio.sleep(0.1)
                             except BrokenPipeError:
+                                # 前端断开连接，停止发送
                                 return
                             except Exception:
+                                # 其他错误，继续执行
                                 pass
-
+                    
                     # 处理中断
                     if "__interrupt__" in node_updates:
                         data = {
@@ -518,14 +550,15 @@ async def resume_stream(query: str = Form(...), session_id: str = Cookie(None)):
                             "interrupt": node_updates["__interrupt__"]
                         }
                         try:
-                            data_str = json.dumps(data, ensure_ascii=False)
-                            yield f"data: {data_str}\n\n"
+                            yield f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
                             await asyncio.sleep(0.1)
                         except BrokenPipeError:
+                            # 前端断开连接，停止发送
                             return
                         except Exception:
+                            # 其他错误，继续执行
                             pass
-
+                    
                     # 更新状态
                     if "conversation" in node_updates:
                         if session_data.state is None:
@@ -533,7 +566,7 @@ async def resume_stream(query: str = Form(...), session_id: str = Cookie(None)):
                         if "conversation" not in session_data.state:
                             session_data.state["conversation"] = {}
                         session_data.state["conversation"].update(node_updates["conversation"])
-
+                    
                     # 保存搜索状态
                     if "search" in node_updates:
                         if session_data.state is None:
@@ -541,10 +574,11 @@ async def resume_stream(query: str = Form(...), session_id: str = Cookie(None)):
                         if "search" not in session_data.state:
                             session_data.state["search"] = {}
                         session_data.state["search"].update(node_updates["search"])
-
+                    
                     session_data.current_node = node_name
-
+                    
                     # 主动检查并发送会话状态（最新消息、进度、查询扩展和作者结果）
+                    # 因为当使用 Command 或某些节点时，状态更新可能不会包含在 node_updates 中
                     if session_data.state:
                         # 发送最新消息（如果有）
                         conv = session_data.state.get("conversation", {})
@@ -572,8 +606,7 @@ async def resume_stream(query: str = Form(...), session_id: str = Cookie(None)):
                             try:
                                 msg_key = (msg_payload["message"]["type"], msg_payload["message"]["content"])
                                 if session_data.last_sent.get("message") != msg_key:
-                                    data_str = json.dumps(msg_payload, ensure_ascii=False)
-                                    yield f"data: {data_str}\n\n"
+                                    yield f"data: {json.dumps(msg_payload, ensure_ascii=False)}\n\n"
                                     session_data.last_sent["message"] = msg_key
                                 await asyncio.sleep(0.1)
                             except BrokenPipeError:
@@ -592,8 +625,7 @@ async def resume_stream(query: str = Form(...), session_id: str = Cookie(None)):
                             try:
                                 prog_key = json.dumps(progress, ensure_ascii=False)
                                 if session_data.last_sent.get("progress") != prog_key:
-                                    data_str = json.dumps(prog_payload, ensure_ascii=False)
-                                    yield f"data: {data_str}\n\n"
+                                    yield f"data: {json.dumps(prog_payload, ensure_ascii=False)}\n\n"
                                     session_data.last_sent["progress"] = prog_key
                                 await asyncio.sleep(0.1)
                             except BrokenPipeError:
@@ -611,8 +643,7 @@ async def resume_stream(query: str = Form(...), session_id: str = Cookie(None)):
                             try:
                                 qkey = (query_exp_data["original_query"], query_exp_data["expanded_query"])
                                 if session_data.last_sent.get("query_expansion") != qkey:
-                                    data_str = json.dumps(query_exp_data, ensure_ascii=False)
-                                    yield f"data: {data_str}\n\n"
+                                    yield f"data: {json.dumps(query_exp_data, ensure_ascii=False)}\n\n"
                                     session_data.last_sent["query_expansion"] = qkey
                                 await asyncio.sleep(0.1)
                             except BrokenPipeError:
@@ -624,7 +655,7 @@ async def resume_stream(query: str = Form(...), session_id: str = Cookie(None)):
                         search_state = session_data.state.get("search", {})
                         if search_state.get("author_details"):
                             raw_authors = search_state.get("author_details", [])[:50]
-                            authors_list = map_authors_for_frontend(raw_authors)
+                            authors_list = [map_author_for_frontend(a) for a in raw_authors]
                             authors_data = {
                                 "type": "author_results",
                                 "authors": authors_list
@@ -632,27 +663,26 @@ async def resume_stream(query: str = Form(...), session_id: str = Cookie(None)):
                             try:
                                 authors_key = json.dumps(authors_list, ensure_ascii=False)
                                 if session_data.last_sent.get("authors") != authors_key:
-                                    data_str = json.dumps(authors_data, ensure_ascii=False)
-                                    yield f"data: {data_str}\n\n"
+                                    yield f"data: {json.dumps(authors_data, ensure_ascii=False)}\n\n"
                                     session_data.last_sent["authors"] = authors_key
                                 await asyncio.sleep(0.1)
                             except BrokenPipeError:
                                 return
                             except Exception:
                                 pass
-
+            
             # 发送完成信号
-            serialized = serialize_state(session_data.state)
             data = {
                 "type": "complete",
-                "state": serialized
+                "state": serialize_state(session_data.state)
             }
             try:
-                data_str = json.dumps(data, ensure_ascii=False)
-                yield f"data: {data_str}\n\n"
+                yield f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
             except BrokenPipeError:
+                # 前端断开连接，停止发送
                 return
             except Exception:
+                # 其他错误，继续执行
                 pass
         except Exception as e:
             data = {
@@ -660,11 +690,12 @@ async def resume_stream(query: str = Form(...), session_id: str = Cookie(None)):
                 "message": str(e)
             }
             try:
-                data_str = json.dumps(data, ensure_ascii=False)
-                yield f"data: {data_str}\n\n"
+                yield f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
             except BrokenPipeError:
+                # 前端断开连接，停止发送
                 return
             except Exception:
+                # 其他错误，继续执行
                 pass
     
     return StreamingResponse(
@@ -690,6 +721,65 @@ async def new_chat(session_id: str = Cookie(None)):
     sessions[session_id].thread_id = str(uuid.uuid4())
     
     return {"success": True, "message": "新对话已开始"}
+
+# 意见反馈路由
+@app.post("/feedback")
+async def submit_feedback(
+    search_input: str = Form(...),
+    search_feedback: str = Form(...),
+    search_time: str = Form(...),
+    submitter_name: str = Form(...)
+):
+    """保存意见反馈到Excel文件"""
+    try:
+        if not EXCEL_AVAILABLE:
+            return JSONResponse(
+                {"success": False, "message": "openpyxl库未安装，无法保存反馈"},
+                status_code=500
+            )
+        
+        # 获取项目根目录（academic-recommendation-system）
+        project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        excel_file_path = os.path.join(project_root, "意见反馈.xlsx")
+        
+        # 获取当前时间
+        submit_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        
+        # 检查文件是否存在
+        if os.path.exists(excel_file_path):
+            # 打开现有文件
+            wb = openpyxl.load_workbook(excel_file_path)
+            ws = wb.active
+        else:
+            # 创建新文件
+            wb = Workbook()
+            ws = wb.active
+            ws.title = "意见反馈"
+            # 添加表头
+            headers = ["提交时间", "检索的输入", "检索的反馈", "检索大致的时间", "提交人姓名"]
+            ws.append(headers)
+            # 设置表头样式
+            header_font = Font(bold=True)
+            header_fill = PatternFill(start_color="CCE5FF", end_color="CCE5FF", fill_type="solid")
+            for cell in ws[1]:
+                cell.font = header_font
+                cell.fill = header_fill
+                cell.alignment = Alignment(horizontal="center", vertical="center")
+        
+        # 添加新数据
+        ws.append([submit_time, search_input, search_feedback, search_time, submitter_name])
+        
+        # 保存文件
+        wb.save(excel_file_path)
+        wb.close()
+        
+        return {"success": True, "message": "反馈已保存"}
+        
+    except Exception as e:
+        return JSONResponse(
+            {"success": False, "message": f"保存反馈失败: {str(e)}"},
+            status_code=500
+        )
 
 if __name__ == "__main__":
     import uvicorn

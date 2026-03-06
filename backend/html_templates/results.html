@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>学术推荐系统-南京大学</title>
+    <title>南大学者科研画像与推荐系统（内测版）</title>
     <style>
         * {
             margin: 0;
@@ -284,11 +284,12 @@
             background-color: #218838;
         }
         .model-info {
-            text-align: center;
-            padding: 12px 0;
+            text-align: left;
+            padding: 0 0 12px 0;
             color: #757575;
-            font-size: 13px;
-            border-top: 1px solid #eee;
+            font-size: 14px;
+            border-bottom: 1px solid #eee;
+            margin-bottom: 16px;
         }
         .paper-count {
             font-size: 13px;
@@ -337,10 +338,331 @@
             margin: 10px 0;
             text-align: center;
         }
+        
+        /* 意见反馈按钮样式 */
+        .feedback-button {
+            position: fixed;
+            top: 20px;
+            right: 20px;
+            background-color: #4361ee;
+            color: white;
+            border: none;
+            padding: 8px 16px;
+            border-radius: 20px;
+            font-size: 12px;
+            cursor: pointer;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+            z-index: 1000;
+            transition: all 0.2s ease;
+        }
+        
+        .feedback-button:hover {
+            background-color: #3a56d1;
+            transform: translateY(-2px);
+            box-shadow: 0 4px 8px rgba(0,0,0,0.15);
+        }
+        
+        /* 帮助按钮样式 */
+        .help-button {
+            position: fixed;
+            top: 20px;
+            right: 105px;
+            background-color: #4361ee;
+            color: white;
+            border: none;
+            width: 36px;
+            height: 36px;
+            border-radius: 50%;
+            font-size: 16px;
+            font-weight: bold;
+            cursor: pointer;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+            z-index: 1000;
+            transition: all 0.2s ease;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        
+        .help-button:hover {
+            background-color: #3a56d1;
+            transform: translateY(-2px);
+            box-shadow: 0 4px 8px rgba(0,0,0,0.15);
+        }
+        
+        .feedback-modal {
+            display: none;
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background-color: rgba(0,0,0,0.5);
+            z-index: 2000;
+            justify-content: center;
+            align-items: center;
+        }
+        
+        .feedback-modal.show {
+            display: flex;
+        }
+        
+        .feedback-modal-content {
+            background-color: white;
+            padding: 24px;
+            border-radius: 12px;
+            width: 400px;
+            max-width: 90%;
+            box-shadow: 0 4px 20px rgba(0,0,0,0.15);
+        }
+        
+        .feedback-modal-title {
+            font-size: 18px;
+            font-weight: 600;
+            color: #2c3e50;
+            margin-bottom: 20px;
+            text-align: center;
+        }
+        
+        .feedback-form-group {
+            margin-bottom: 16px;
+        }
+        
+        .feedback-form-group label {
+            display: block;
+            margin-bottom: 6px;
+            font-size: 14px;
+            color: #555;
+            font-weight: 500;
+        }
+        
+        .feedback-form-group label .required {
+            color: #ff6b6b;
+            margin-left: 2px;
+        }
+        
+        .feedback-form-group input,
+        .feedback-form-group textarea {
+            width: 100%;
+            padding: 10px 12px;
+            border: 1px solid #ddd;
+            border-radius: 6px;
+            font-size: 14px;
+            font-family: inherit;
+            box-sizing: border-box;
+        }
+        
+        .feedback-form-group input:focus,
+        .feedback-form-group textarea:focus {
+            outline: none;
+            border-color: #4361ee;
+            box-shadow: 0 0 0 3px rgba(67, 97, 238, 0.1);
+        }
+        
+        .feedback-form-group textarea {
+            resize: vertical;
+            min-height: 80px;
+        }
+        
+        .feedback-modal-buttons {
+            display: flex;
+            gap: 12px;
+            margin-top: 20px;
+        }
+        
+        .feedback-modal-buttons button {
+            flex: 1;
+            padding: 10px 16px;
+            border-radius: 6px;
+            font-size: 14px;
+            cursor: pointer;
+            transition: all 0.2s;
+        }
+        
+        .feedback-submit-btn {
+            background-color: #4361ee;
+            color: white;
+            border: none;
+        }
+        
+        .feedback-submit-btn:hover {
+            background-color: #3a56d1;
+        }
+        
+        .feedback-cancel-btn {
+            background-color: #f5f5f5;
+            color: #555;
+            border: 1px solid #ddd;
+        }
+        
+        .feedback-cancel-btn:hover {
+            background-color: #e9ecef;
+        }
+        
+        .feedback-success {
+            color: #28a745;
+            text-align: center;
+            padding: 20px;
+            font-size: 14px;
+        }
+        
+        /* 帮助弹窗样式 */
+        .help-modal {
+            display: none;
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background-color: rgba(0,0,0,0.5);
+            z-index: 2000;
+            justify-content: center;
+            align-items: center;
+        }
+        
+        .help-modal.show {
+            display: flex;
+        }
+        
+        .help-modal-content {
+            background-color: white;
+            padding: 24px;
+            border-radius: 12px;
+            width: 500px;
+            max-width: 90%;
+            max-height: 80vh;
+            overflow-y: auto;
+            box-shadow: 0 4px 20px rgba(0,0,0,0.15);
+        }
+        
+        .help-modal-title {
+            font-size: 18px;
+            font-weight: 600;
+            color: #2c3e50;
+            margin-bottom: 20px;
+            text-align: center;
+        }
+        
+        .help-content {
+            font-size: 14px;
+            line-height: 1.6;
+            color: #555;
+        }
+        
+        .help-content h3 {
+            font-size: 16px;
+            font-weight: 600;
+            color: #2c3e50;
+            margin: 16px 0 8px 0;
+        }
+        
+        .help-content p {
+            margin-bottom: 12px;
+        }
+        
+        .help-content ul {
+            margin-left: 20px;
+            margin-bottom: 12px;
+        }
+        
+        .help-content li {
+            margin-bottom: 4px;
+        }
+        
+        .help-modal-buttons {
+            margin-top: 20px;
+            text-align: right;
+        }
+        
+        .help-close-btn {
+            background-color: #4361ee;
+            color: white;
+            border: none;
+            padding: 8px 16px;
+            border-radius: 6px;
+            font-size: 14px;
+            cursor: pointer;
+            transition: all 0.2s;
+        }
+        
+        .help-close-btn:hover {
+            background-color: #3a56d1;
+        }
     </style>
 </head>
 <body>
+    <button class="help-button" onclick="openHelpModal()">?</button>
+    <button class="feedback-button" onclick="openFeedbackModal()">意见反馈</button>
+    
+    <div class="help-modal" id="helpModal">
+        <div class="help-modal-content">
+            <div class="help-modal-title">系统使用说明</div>
+            <div class="help-content">
+                <p>欢迎使用南大学者科研画像与推荐系统！本项目由南京大学信息管理学院闵超课题组出品</p>   
+                
+                <h3>使用方法</h3>
+                <ul>
+                    <li>在右侧聊天框中输入研究领域关键词、学者姓名或学工号</li>
+                    <li>点击搜索按钮或按Enter键</li>
+                    <li>系统会自动分析并扩展您的查询</li>
+                    <li>左侧会显示相关学者列表，点击学者可查看详细信息和相关论文</li>
+                    <li>点击"新对话"按钮可以开始新的搜索会话</li>
+                </ul>
+                
+                <h3>核心功能</h3>
+                <ul>
+                    <li><strong>领域检索</strong>：通过大语言模型对用户输入进行问题转写，使用向量模型进行语义搜索，综合考虑论文时效性、相关性和学者数量对结果进行重排</li>
+                    <li><strong>学者检索</strong>：根据学者姓名、学工号进行匹配，返回搜索的学者以及相关学者</li>
+                    <li><strong>实时进度反馈</strong>：流式返回搜索结果，实时显示搜索进度和耗时</li>
+                    <li><strong>论文详情展示</strong>：展示每篇论文的标题、作者、发表时间、关键词、期刊/会议等信息</li>
+                </ul>
+                
+                <h3>反馈与支持</h3>
+                <ul>
+                    <li>点击右上角的"意见反馈"按钮可以提交您的建议</li>
+                </ul>
+                
+                <h3>数据更新</h3>
+                <p>论文数据更新至2024年。</p>
+            </div>
+            <div class="help-modal-buttons">
+                <button class="help-close-btn" onclick="closeHelpModal()">关闭</button>
+            </div>
+        </div>
+    </div>
+    
+    <div class="feedback-modal" id="feedbackModal">
+        <div class="feedback-modal-content">
+            <div class="feedback-modal-title">意见反馈</div>
+            <form id="feedbackForm" onsubmit="submitFeedback(event)">
+                <div class="feedback-form-group">
+                    <label>检索输入<span class="required">*</span></label>
+                    <input type="text" name="search_input" required>
+                </div>
+                <div class="feedback-form-group">
+                    <label>反馈<span class="required">*</span></label>
+                    <textarea name="search_feedback" required></textarea>
+                </div>
+                <div class="feedback-form-group">
+                    <label>检索大致的时间<span class="required">*</span></label>
+                    <input type="text" name="search_time" required>
+                </div>
+                <div class="feedback-form-group">
+                    <label>提交人姓名<span class="required">*</span></label>
+                    <input type="text" name="submitter_name" required>
+                </div>
+                <div class="feedback-modal-buttons">
+                    <button type="button" class="feedback-cancel-btn" onclick="closeFeedbackModal()">取消</button>
+                    <button type="submit" class="feedback-submit-btn">提交</button>
+                </div>
+            </form>
+        </div>
+    </div>
+    
     <div class="left-panel">
+        <div class="model-info">
+            ℹ️ Model: STILab v2.1 | 信息管理学院闵超课题组出品 | 南大学者科研画像与推荐系统(内测版) | 数据更新至2024年 
+        </div>
         <div class="query-expansion">Query Expansion</div>
         <div class="query-original">Original query: "{{ original_query }}"</div>
         <div class="query-expanded">Expanded query: "{{ expanded_query }}"</div>
@@ -400,9 +722,6 @@
             <button type="submit" id="sendButton">Send</button>
             <button type="button" id="newChatButton" class="new-chat-button">新对话</button>
         </form>
-        <div class="model-info">
-            ℹ️ Model: STILab v2.1 | 信息管理学院闵超课题组 | academic-recommendation-system
-        </div>
     </div>
 
     <script>
@@ -667,7 +986,7 @@
                 document.getElementById('sendButton').disabled = false;
                 document.getElementById('newChatButton').disabled = false;
                 stopSearchTimer();
-                addMessage('assistant', `抱歉，处理您的请求时出现错误：${error.message}`);
+                addMessage('assistant', `抱歉，处理您的请求时出现错误：${error.message}，请尝试更换服务器访问`);
             });
         }
         
@@ -732,7 +1051,7 @@
                     showProgressMessage(null);
                     break;
                 case 'error':
-                    addMessage('assistant', `抱歉，处理您的请求时出现错误：${data.message}`);
+                    addMessage('assistant', `抱歉，处理您的请求时出现错误：${data.message}，请尝试更换服务器访问`);
                     document.getElementById('sendButton').disabled = false;
                     document.getElementById('newChatButton').disabled = false;
                     isInterrupted = false;
@@ -791,6 +1110,67 @@
         });
         
         document.getElementById('newChatButton').addEventListener('click', startNewChat);
+        
+        let originalModalContent = '';
+        
+        // 页面加载时保存原始弹窗内容
+        document.addEventListener('DOMContentLoaded', function() {
+            originalModalContent = document.querySelector('.feedback-modal-content').innerHTML;
+        });
+        
+        function openHelpModal() {
+            document.getElementById('helpModal').classList.add('show');
+        }
+        
+        function closeHelpModal() {
+            document.getElementById('helpModal').classList.remove('show');
+        }
+        
+        function openFeedbackModal() {
+            // 恢复原始弹窗内容
+            document.querySelector('.feedback-modal-content').innerHTML = originalModalContent;
+            document.getElementById('feedbackModal').classList.add('show');
+        }
+        
+        function closeFeedbackModal() {
+            document.getElementById('feedbackModal').classList.remove('show');
+            document.getElementById('feedbackForm').reset();
+        }
+        
+        function submitFeedback(event) {
+            event.preventDefault();
+            const form = event.target;
+            const formData = new FormData(form);
+            
+            const data = {
+                search_input: formData.get('search_input'),
+                search_feedback: formData.get('search_feedback'),
+                search_time: formData.get('search_time'),
+                submitter_name: formData.get('submitter_name')
+            };
+            
+            fetch('/feedback', {
+                method: 'POST',
+                body: formData
+            })
+            .then(response => response.json())
+            .then(result => {
+                if (result.success) {
+                    const modalContent = document.querySelector('.feedback-modal-content');
+                    modalContent.innerHTML = '<div class="feedback-success">感谢您的反馈！</div>';
+                    
+                    setTimeout(() => {
+                        closeFeedbackModal();
+                    }, 1500);
+                } else {
+                    alert('提交失败: ' + result.message);
+                }
+            })
+            .catch(error => {
+                console.error('提交反馈失败:', error);
+                alert('提交失败，请稍后重试');
+            });
+        }
     </script>
 </body>
 </html>
