@@ -53,7 +53,7 @@ class BaseState(TypedDict):
 def initialize_llms():
     global llm1, llm2, llm3
     llm1 = init_chat_model(
-        "qwen-plus",
+        "qwen3.5-plus",
         model_provider="openai",
         base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
         api_key= os.getenv("agent_API_KEY"),
@@ -61,7 +61,7 @@ def initialize_llms():
     )
 
     llm2 = init_chat_model(
-        "qwen-flash",
+        "qwen3.5-flash",
         model_provider="openai",
         base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
         api_key= os.getenv("agent_API_KEY"),
@@ -69,7 +69,7 @@ def initialize_llms():
     )
 
     llm3 = init_chat_model(
-        "qwen-max",
+        "qwen3.5-397b-a17b",
         model_provider="openai",
         base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
         api_key= os.getenv("result_explanation_API_KEY"),

@@ -613,6 +613,7 @@
                     <li>系统会自动分析并扩展您的查询</li>
                     <li>左侧会显示相关学者列表，点击学者可查看详细信息和相关论文</li>
                     <li>点击"新对话"按钮可以开始新的搜索会话</li>
+                    <li>输入是由大模型进行路由识别的，如果想要检索领域的时候被系统识别成了学者检索，请在查询中添加更丰富的关键词</li>
                 </ul>
                 
                 <h3>核心功能</h3>
@@ -833,11 +834,11 @@
             const titleElement = document.querySelector('.author-results-title');
             if (titleElement) {
                 if (routeDecision === 'field_search') {
-                    titleElement.textContent = '南京大学在此领域的学者有：';
+                    titleElement.textContent = '南京大学从事相关研究领域的学者有：';
                 } else if (routeDecision === 'name_search' || routeDecision === 'id_search') {
-                    titleElement.textContent = '南京大学与此学者研究相似的学者有：';
+                    titleElement.textContent = '南京大学与该学者研究领域相似的学者有：';
                 } else {
-                    titleElement.textContent = 'Author Results';
+                    titleElement.textContent = '南京大学与该学者研究领域相似的学者有：';
                 }
             }
             
@@ -1093,7 +1094,7 @@
                     }
                     
                     // 添加欢迎消息
-                    addMessage('assistant', 'Hello! 你可以输入想要查询的学者或者研究领域');
+                    addMessage('assistant', 'Hello! 点击右上角的问号可以查看使用说明，你可以输入想要查询的学者或者研究领域');
                     
                     // 清空输入框
                     document.getElementById('messageInput').value = '';

@@ -138,7 +138,7 @@ async def root(request: Request, session_id: str = Cookie(None)):
             "request": request,
             "authors": [],
             "chat_history": [
-                {"role": "assistant", "content": "Hello! 你可以输入想要查询的学者或者研究领域"}
+                {"role": "assistant", "content": "Hello! 点击右上角的问号可以查看使用说明，你可以输入想要查询的学者或者研究领域"}
             ],
             "original_query": "",
             "expanded_query": ""
