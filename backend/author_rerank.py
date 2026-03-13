@@ -156,7 +156,7 @@ def author_rerank(
             weighted_base_scores = []
             for base_score in base_scores:
                 # 对低相关论文进行惩罚，提高高相关论文的权重
-                if base_score < 0.3:
+                if base_score < 0.4:
                     # 低相关论文权重减半
                     weighted_base = base_score * 0.5
                 elif base_score < 0.6:
@@ -181,7 +181,7 @@ def author_rerank(
                 base_quantity_factor = math.log(paper_count + 1) / math.log(10)
                 # 根据论文平均质量调整数量因子
                 avg_base_score = sum(base_scores) / len(base_scores)
-                if avg_base_score < 0.3:
+                if avg_base_score < 0.4:
                     # 平均质量低时，数量因子减半
                     quantity_factor = base_quantity_factor * 0.5
                 elif avg_base_score < 0.6:

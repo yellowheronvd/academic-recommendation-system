@@ -69,7 +69,7 @@ def initialize_llms():
     )
 
     llm3 = init_chat_model(
-        "qwen3.5-397b-a17b",
+        "qwen3.5-plus",
         model_provider="openai",
         base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
         api_key= os.getenv("result_explanation_API_KEY"),
@@ -122,7 +122,7 @@ def field_search_node(state: BaseState) -> Command[Literal["generate_response_no
         "message": f"正在搜索研究领域 '{query}' 的相关学者...",
         "data": {"query": query}
     }
-    query_expanded,search_results = paper_search(query=query, top_k=80, test_mode=False)
+    query_expanded,search_results = paper_search(query=query, top_k=100, test_mode=False)
     author_details = author_rerank(paper_results=search_results, original_query=query)
     state["conversation"]["query_expansion"] = query_expanded
     state["conversation"]["original_query"] = query

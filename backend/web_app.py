@@ -732,7 +732,8 @@ async def submit_feedback(
     search_input: str = Form(...),
     search_feedback: str = Form(...),
     search_time: str = Form(...),
-    submitter_name: str = Form(...)
+    submitter_name: str = Form(None),
+    contact_info: str = Form(None)
 ):
     """保存意见反馈到Excel文件"""
     try:
@@ -760,7 +761,7 @@ async def submit_feedback(
             ws = wb.active
             ws.title = "意见反馈"
             # 添加表头
-            headers = ["提交时间", "检索的输入", "检索的反馈", "检索大致的时间", "提交人姓名"]
+            headers = ["提交时间", "检索的输入", "检索的反馈", "检索大致的时间", "提交人姓名", "联系方式（邮箱或微信）"]
             ws.append(headers)
             # 设置表头样式
             header_font = Font(bold=True)
@@ -771,7 +772,7 @@ async def submit_feedback(
                 cell.alignment = Alignment(horizontal="center", vertical="center")
         
         # 添加新数据
-        ws.append([submit_time, search_input, search_feedback, search_time, submitter_name])
+        ws.append([submit_time, search_input, search_feedback, search_time, submitter_name, contact_info])
         
         # 保存文件
         wb.save(excel_file_path)

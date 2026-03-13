@@ -42,7 +42,7 @@ def resolve_scholar_to_author_int(db: sqlite3.Connection, scholar_id_input: str)
     return None
 
 
-def get_author_papers(db: sqlite3.Connection, scholar_id: str, limit: int = 20):
+def get_author_papers(db: sqlite3.Connection, scholar_id: str, limit: int = 25):
     """
     获取学者的论文列表
     
@@ -103,7 +103,7 @@ def author_search(
     
     try:
         # 搜索相似学者函数
-        def search_similar_authors(scholar_id: str, top_k: int = 20):
+        def search_similar_authors(scholar_id: str, top_k: int = 25):
             """搜索与指定学者相似的其他学者并返回学者详情"""
             # 首先获取目标学者的向量ID
             # 不再自动添加前缀，让 resolve_scholar_to_author_int 函数处理不同格式
