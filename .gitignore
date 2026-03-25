@@ -13,6 +13,8 @@ test/*
 *.faiss
 *.npy
 *.ipynb
+sqlite-vec
+WeKnora
 
 # Added by setup script
 .env

@@ -109,7 +109,7 @@ def intent_detect(message: str):
 
 if __name__ == "__main__":
     import time
-    message = "RAG"
+    message = "可转债"
     t1 = time.time()
     decision, params = intent_detect(message)
     t2 = time.time()

@@ -33,7 +33,7 @@ def query_expand(query: str) -> str:
 
     response = Generation.call(
         api_key = os.getenv("question_translate_API_KEY"),
-        model="qwen-flash",
+        model="qwen-flash-2025-07-28",
         messages=[{'role': 'user', 'content': advanced_prompt.format(query=query)}],
         result_format="message",
     )
