@@ -8,6 +8,7 @@ import json
 import os
 import asyncio
 import uuid
+import time
 from datetime import datetime
 
 try:
@@ -773,16 +774,51 @@ async def intelligent_search_stream(query: str = Form(...), session_id: str = Fo
             # 创建智能代理引擎
             engine = create_agent_engine()
             
-            # 执行智能代理
-            state = engine.execute(query)
+            # 创建一个队列来处理实时事件
+            event_queue = asyncio.Queue()
             
-            # 发送思考步骤
-            for step in state['round_steps']:
+            def callback(step):
+                """同步回调函数，将步骤添加到队列"""
+                event_queue.put_nowait(step)
+            
+            # 启动智能代理执行（非阻塞）
+            import threading
+            state = None
+            
+            def run_agent():
+                nonlocal state
+                state = engine.execute(query, callback=callback)
+                # 执行完成后发送 None 作为结束信号
+                event_queue.put_nowait(None)
+            
+            # 在后台线程中执行智能代理
+            thread = threading.Thread(target=run_agent)
+            thread.daemon = True
+            thread.start()
+            
+            # 用于跟踪已处理的步骤和工具调用
+            processed_tool_calls = set()
+            event_counter = 0
+            thought_counter = 0
+            
+            # 处理队列中的事件
+            while True:
+                step = await event_queue.get()
+                
+                # 检查是否执行完成
+                if step is None:
+                    break
+                
+                # 处理思考步骤
                 if step.get('thought'):
+                    # 生成唯一的 eventId，确保每一步都创建新的思考事件
+                    event_id = f"thinking-{thought_counter}-{event_counter}"
+                    event_counter += 1
+                    thought_counter += 1
                     data = {
                         "type": "thinking",
                         "content": step['thought'],
-                        "event_id": f"thinking-{step['iteration']}",
+                        "event_id": event_id,
                         "display_type": "thinking",
                         "tool_data": {
                             "thought": step['thought'],
@@ -790,58 +826,66 @@ async def intelligent_search_stream(query: str = Form(...), session_id: str = Fo
                         }
                     }
                     yield f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
-
-                    await asyncio.sleep(0.1)
+                    await asyncio.sleep(0.2)  # 增加延迟，确保顺序正确
                 
-                # 发送工具调用
+                # 处理工具调用
                 for tool_call in step.get('tool_calls', []):
-                    data = {
-                        "type": "tool_call",
-                        "tool_name": tool_call['name'],
-                        "arguments": tool_call['args'],
-                        "tool_call_id": tool_call['id']
-                    }
-                    yield f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
-
-                    await asyncio.sleep(0.1)
+                    tool_call_key = f"tool-{tool_call['id']}"
                     
-                    # 发送工具结果
-                    # 根据工具类型设置不同的display_type
-                    display_type = "tool_result"
-                    tool_data = {
-                        "display_type": "tool_result",
-                        "output": tool_call['result'].get('output', '')
-                    }
-                    
-                    # 为不同工具设置不同的display_type
-                    if tool_call['name'] == 'paper_search':
-                        display_type = "search_results"
-                        tool_data = {
-                            "display_type": "search_results",
-                            "results": [],
-                            "count": 0
+                    # 发送工具调用开始 - 只处理一次
+                    if tool_call_key not in processed_tool_calls:
+                        data = {
+                            "type": "tool_call",
+                            "tool_name": tool_call['name'],
+                            "arguments": tool_call['args'],
+                            "tool_call_id": tool_call['id']
                         }
-                    elif tool_call['name'] == 'author_search':
-                        display_type = "search_results"
-                        tool_data = {
-                            "display_type": "search_results",
-                            "results": [],
-                            "count": 0
-                        }
+                        yield f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
+                        await asyncio.sleep(0.2)  # 增加延迟，确保顺序正确
                     
-                    data = {
-                        "type": "tool_result",
-                        "tool_call_id": tool_call['id'],
-                        "output": tool_call['result'].get('output', ''),
-                        "display_type": display_type,
-                        "tool_data": tool_data
-                    }
-                    yield f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
-
-                    await asyncio.sleep(0.1)
+                    # 发送工具结果 - 只有当结果存在时
+                    if tool_call['result'].get('output') or tool_call['result'].get('error'):
+                        # 根据工具类型设置不同的display_type
+                        display_type = "tool_result"
+                        tool_data = {
+                            "display_type": "tool_result",
+                            "output": tool_call['result'].get('output', ''),
+                            "args": tool_call['args']
+                        }
+                        
+                        # 为不同工具设置不同的display_type
+                        if tool_call['name'] == 'paper_search':
+                            display_type = "search_results"
+                            tool_data = {
+                                "display_type": "search_results",
+                                "results": [],
+                                "count": 0,
+                                "output": tool_call['result'].get('output', ''),
+                                "args": tool_call['args']
+                            }
+                        elif tool_call['name'] == 'author_search':
+                            display_type = "search_results"
+                            tool_data = {
+                                "display_type": "search_results",
+                                "results": [],
+                                "count": 0,
+                                "output": tool_call['result'].get('output', ''),
+                                "args": tool_call['args']
+                            }
+                        
+                        data = {
+                            "type": "tool_result",
+                            "tool_call_id": tool_call['id'],
+                            "output": tool_call['result'].get('output', ''),
+                            "display_type": display_type,
+                            "tool_data": tool_data
+                        }
+                        yield f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
+                        await asyncio.sleep(0.2)  # 增加延迟，确保顺序正确
+                        processed_tool_calls.add(tool_call_key)
             
             # 发送最终答案
-            if state.get('final_answer'):
+            if state and state.get('final_answer'):
                 data = {
                     "type": "answer",
                     "content": state['final_answer']

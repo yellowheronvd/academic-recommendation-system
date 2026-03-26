@@ -158,7 +158,7 @@ Web Search: {web_search_status}
             })
         return tools
     
-    def execute(self, query: str, llm_context: List[Dict[str, Any]] = None) -> AgentState:
+    def execute(self, query: str, llm_context: List[Dict[str, Any]] = None, callback=None) -> AgentState:
         """执行智能体"""
         # 初始化状态
         state = AgentState(
@@ -183,11 +183,11 @@ Web Search: {web_search_status}
         tools = self.build_tools_for_llm()
         
         # 执行推理循环
-        state = self.execute_loop(state, query, messages, tools)
+        state = self.execute_loop(state, query, messages, tools, callback)
         
         return state
     
-    def execute_loop(self, state: AgentState, query: str, messages: List[Dict[str, Any]], tools: List[Dict[str, Any]]) -> AgentState:
+    def execute_loop(self, state: AgentState, query: str, messages: List[Dict[str, Any]], tools: List[Dict[str, Any]], callback=None) -> AgentState:
         """执行推理循环"""
         start_time = time.time()
         
@@ -204,6 +204,10 @@ Web Search: {web_search_status}
                 "tool_calls": [],
                 "timestamp": time.time()
             }
+            
+            # 立即调用回调，发送思考步骤
+            if callback and step.get('thought'):
+                callback(step.copy())
             
             # 2. 检查是否完成
             if response.get('finish_reason') == 'stop' and not response.get('tool_calls'):
@@ -241,33 +245,49 @@ Web Search: {web_search_status}
                     except Exception:
                         args = {}
                     
+                    # 构建工具调用信息（初始状态）
+                    tool_call_info = {
+                        'id': tool_call_id,
+                        'name': tool_name,
+                        'args': args,
+                        'result': {'success': False, 'output': '', 'error': ''},
+                        'duration': 0,
+                        'reflection': None
+                    }
+                    
+                    step['tool_calls'].append(tool_call_info)
+                    
+                    # 调用回调，发送工具调用开始信息
+                    if callback:
+                        callback(step.copy())
+                    
                     # 执行工具
                     tool_start = time.time()
                     result = self.tool_registry.execute_tool(tool_name, args)
                     tool_duration = int((time.time() - tool_start) * 1000)
                     
-                    # 构建工具调用信息
-                    tool_call_info = ToolCall(
-                        id=tool_call_id,
-                        name=tool_name,
-                        args=args,
-                        result=result,
-                        duration=tool_duration,
-                        reflection=None
-                    )
+                    # 更新工具调用信息
+                    tool_call_info['result'] = result
+                    tool_call_info['duration'] = tool_duration
                     
                     # 可选：执行反思
                     if self.config.get('reflection_enabled', False):
                         reflection = self.generate_reflection(tool_name, result.get('output', ''))
                         tool_call_info['reflection'] = reflection
                     
-                    step['tool_calls'].append(tool_call_info)
+                    # 调用回调，发送工具调用结果信息
+                    if callback:
+                        callback(step.copy())
             
             # 5. Observe: 将工具结果添加到消息历史
             messages = self.append_tool_results(messages, step)
             
             state['round_steps'].append(step)
             state['current_round'] += 1
+            
+            # 调用回调，发送完整步骤信息
+            if callback:
+                callback(step)
         
         # 如果达到最大迭代次数仍未完成，生成最终答案
         if not state['is_complete']:
@@ -442,6 +462,7 @@ Requirements:
 3. Provide clear and concise recommendations
 4. Maintain a professional academic tone
 5. Respond in the same language as the user's query
+6. Use Chinese for the answer
 
 Now generate the final answer:
 """

@@ -869,6 +869,8 @@
         let expandedEvents = new Set();
         let batchMode = false;
         let selectedConversationIds = new Set();
+        let eventQueue = [];
+        let isProcessingEvents = false;
         
         // 图标SVG
         const icons = {
@@ -1275,46 +1277,32 @@
         
         // 添加思考步骤
         function addThinkingStep(container, content, eventId) {
-            const existingEvent = document.getElementById(`event-${eventId}`);
+            // 总是创建新的思考事件，不更新现有事件
+            const thinkingEvent = document.createElement('div');
+            thinkingEvent.className = 'event-item';
+            thinkingEvent.id = `event-${eventId}`;
             
-            if (existingEvent) {
-                // 更新现有思考事件
-                const contentElement = existingEvent.querySelector('.thinking-detail-content');
-                if (contentElement) {
-                    contentElement.textContent = content;
-                }
-                const summaryElement = existingEvent.querySelector('.action-summary');
-                if (summaryElement) {
-                    summaryElement.textContent = `${escapeHtml(content.substring(0, 50))}${content.length > 50 ? '...' : ''}`;
-                }
-            } else {
-                // 创建新思考事件
-                const thinkingEvent = document.createElement('div');
-                thinkingEvent.className = 'event-item';
-                thinkingEvent.id = `event-${eventId}`;
-                
-                const isExpanded = expandedEvents.has(eventId);
-                
-                thinkingEvent.innerHTML = `
-                    <div class="tool-event">
-                        <div class="action-card action-pending">
-                            <div class="action-header" onclick="toggleEvent('${eventId}')">
-                                <div class="action-title">
-                                    ${icons.thinking}
-                                    <span class="action-name">思考</span>
-                                    <span class="action-summary">${escapeHtml(content.substring(0, 50))}${content.length > 50 ? '...' : ''}</span>
-                                </div>
-                                <div class="action-show-icon">${isExpanded ? icons.chevronUp : icons.chevronDown}</div>
+            const isExpanded = expandedEvents.has(eventId);
+            
+            thinkingEvent.innerHTML = `
+                <div class="tool-event">
+                    <div class="action-card action-pending">
+                        <div class="action-header" onclick="toggleEvent('${eventId}')">
+                            <div class="action-title">
+                                ${icons.thinking}
+                                <span class="action-name">思考</span>
+                                <span class="action-summary">${escapeHtml(content.substring(0, 50))}${content.length > 50 ? '...' : ''}</span>
                             </div>
-                            <div class="action-details" style="display: ${isExpanded ? 'block' : 'none'}">
-                                <div class="thinking-detail-content">${escapeHtml(content)}</div>
-                            </div>
+                            <div class="action-show-icon">${isExpanded ? icons.chevronUp : icons.chevronDown}</div>
+                        </div>
+                        <div class="action-details" style="display: ${isExpanded ? 'block' : 'none'}">
+                            <div class="thinking-detail-content">${escapeHtml(content)}</div>
                         </div>
                     </div>
-                `;
-                
-                container.appendChild(thinkingEvent);
-            }
+                </div>
+            `;
+            
+            container.appendChild(thinkingEvent);
             
             scrollToBottom();
         }
@@ -1368,7 +1356,7 @@
             actionCard.classList.remove('action-pending');
             
             // 检查是否有结果
-            const hasResults = checkToolHasResults(toolData);
+            const hasResults = checkToolHasResults(toolData) || (output && output.length > 0);
             
             if (hasResults) {
                 const isExpanded = expandedEvents.has(eventId);
@@ -1384,14 +1372,22 @@
                         summaryHtml = `<span class="action-summary">找到 ${toolData.count} 条结果</span>`;
                     } else if (toolData.total_matches > 0) {
                         summaryHtml = `<span class="action-summary">找到 ${toolData.total_matches} 个匹配</span>`;
+                    } else if (output && output.length > 0) {
+                        summaryHtml = `<span class="action-summary">有结果</span>`;
                     }
+                } else if (output && output.length > 0) {
+                    summaryHtml = `<span class="action-summary">有结果</span>`;
                 }
+                
+                // 保留原有的参数摘要
+                const originalSummary = eventElement.querySelector('.action-summary');
+                const argsSummary = originalSummary ? originalSummary.textContent : '';
                 
                 header.innerHTML = `
                     <div class="action-title">
                         ${eventElement.querySelector('.action-title').innerHTML.split('</svg>')[0] + '</svg>'}
                         <span class="action-name">${eventElement.querySelector('.action-name').textContent}</span>
-                        ${summaryHtml}
+                        ${argsSummary ? `<span class="action-summary">${argsSummary}</span>` : summaryHtml}
                     </div>
                     <div class="action-show-icon">${isExpanded ? icons.chevronUp : icons.chevronDown}</div>
                 `;
@@ -1405,7 +1401,7 @@
                                 <div class="action-details" style="display: ${isExpanded ? 'block' : 'none'}">
                                     <div class="tool-output-wrapper">
                                         <div class="fallback-header">搜索结果</div>
-                                        <div class="detail-output">${escapeHtml(output)}</div>
+                                        <div class="detail-output">${escapeHtml(output || toolData.output)}</div>
                                     </div>
                                 </div>
                             `;
@@ -1422,7 +1418,7 @@
                                 <div class="action-details" style="display: ${isExpanded ? 'block' : 'none'}">
                                     <div class="tool-output-wrapper">
                                         <div class="fallback-header">工具结果</div>
-                                        <div class="detail-output">${escapeHtml(output)}</div>
+                                        <div class="detail-output">${escapeHtml(output || toolData.output)}</div>
                                     </div>
                                 </div>
                             `;
@@ -1438,7 +1434,13 @@
                     `;
                 }
                 
-                actionCard.insertAdjacentHTML('beforeend', detailsHtml);
+                // 检查是否已经有详情部分
+                const existingDetails = eventElement.querySelector('.action-details');
+                if (existingDetails) {
+                    existingDetails.innerHTML = detailsHtml.replace(/<div class="action-details.*?>|<\/div>$/g, '');
+                } else {
+                    actionCard.insertAdjacentHTML('beforeend', detailsHtml);
+                }
             } else {
                 const header = eventElement.querySelector('.action-header');
                 header.innerHTML = `
@@ -1486,6 +1488,7 @@
             if (toolData.results && Array.isArray(toolData.results) && toolData.results.length > 0) return true;
             if (toolData.count > 0) return true;
             if (toolData.total_matches > 0) return true;
+            if (toolData.output && toolData.output.length > 0) return true;
             return false;
         }
         
@@ -1695,6 +1698,20 @@
         
         // 处理流式数据
         function handleStreamData(data, streamingContainer) {
+            // 将事件添加到队列
+            eventQueue.push({ data, streamingContainer });
+            // 开始处理队列
+            processEventQueue();
+        }
+        
+        // 处理事件队列，确保事件按顺序处理
+        function processEventQueue() {
+            if (isProcessingEvents || eventQueue.length === 0) return;
+            
+            isProcessingEvents = true;
+            
+            const { data, streamingContainer } = eventQueue.shift();
+            
             switch (data.type) {
                 case 'thinking':
                     hideLoading();
@@ -1738,6 +1755,12 @@
                     streamingContainer.appendChild(errorMessage);
                     break;
             }
+            
+            // 延迟处理下一个事件，确保顺序正确
+            setTimeout(() => {
+                isProcessingEvents = false;
+                processEventQueue();
+            }, 50);
         }
         
         // 初始化
