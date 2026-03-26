@@ -782,9 +782,15 @@ async def intelligent_search_stream(query: str = Form(...), session_id: str = Fo
                     data = {
                         "type": "thinking",
                         "content": step['thought'],
-                        "event_id": f"thinking-{step['iteration']}"
+                        "event_id": f"thinking-{step['iteration']}",
+                        "display_type": "thinking",
+                        "tool_data": {
+                            "thought": step['thought'],
+                            "display_type": "thinking"
+                        }
                     }
                     yield f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
+
                     await asyncio.sleep(0.1)
                 
                 # 发送工具调用
@@ -796,16 +802,42 @@ async def intelligent_search_stream(query: str = Form(...), session_id: str = Fo
                         "tool_call_id": tool_call['id']
                     }
                     yield f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
+
                     await asyncio.sleep(0.1)
                     
                     # 发送工具结果
+                    # 根据工具类型设置不同的display_type
+                    display_type = "tool_result"
+                    tool_data = {
+                        "display_type": "tool_result",
+                        "output": tool_call['result'].get('output', '')
+                    }
+                    
+                    # 为不同工具设置不同的display_type
+                    if tool_call['name'] == 'paper_search':
+                        display_type = "search_results"
+                        tool_data = {
+                            "display_type": "search_results",
+                            "results": [],
+                            "count": 0
+                        }
+                    elif tool_call['name'] == 'author_search':
+                        display_type = "search_results"
+                        tool_data = {
+                            "display_type": "search_results",
+                            "results": [],
+                            "count": 0
+                        }
+                    
                     data = {
                         "type": "tool_result",
                         "tool_call_id": tool_call['id'],
                         "output": tool_call['result'].get('output', ''),
-                        "tool_data": {}
+                        "display_type": display_type,
+                        "tool_data": tool_data
                     }
                     yield f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
+
                     await asyncio.sleep(0.1)
             
             # 发送最终答案

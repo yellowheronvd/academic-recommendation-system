@@ -648,7 +648,7 @@ def create_agent_engine():
 # 测试智能体引擎
 if __name__ == "__main__":
     engine = create_agent_engine()
-    query = "社会网络分析在化学分子结构研究中的应用 "
+    query = "低空经济 "
     
     print(f"Query: {query}")
     print("=" * 80)

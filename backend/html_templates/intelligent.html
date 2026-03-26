@@ -1283,6 +1283,10 @@
                 if (contentElement) {
                     contentElement.textContent = content;
                 }
+                const summaryElement = existingEvent.querySelector('.action-summary');
+                if (summaryElement) {
+                    summaryElement.textContent = `${escapeHtml(content.substring(0, 50))}${content.length > 50 ? '...' : ''}`;
+                }
             } else {
                 // 创建新思考事件
                 const thinkingEvent = document.createElement('div');
@@ -1322,14 +1326,29 @@
             toolEvent.id = `event-${eventId}`;
             
             const displayName = getToolDisplayName(toolName);
+            const toolIcon = getToolIcon(toolName);
+            
+            // 生成参数摘要
+            let argsSummary = '';
+            if (args) {
+                if (args.query) {
+                    argsSummary = args.query.substring(0, 30);
+                    if (args.query.length > 30) {
+                        argsSummary += '...';
+                    }
+                } else if (args.id) {
+                    argsSummary = args.id;
+                }
+            }
             
             toolEvent.innerHTML = `
                 <div class="tool-event">
                     <div class="action-card action-pending">
                         <div class="action-header">
                             <div class="action-title">
-                                ${getToolIcon(toolName)}
+                                ${toolIcon}
                                 <span class="action-name">${displayName}</span>
+                                ${argsSummary ? `<span class="action-summary">${escapeHtml(argsSummary)}</span>` : ''}
                             </div>
                         </div>
                     </div>
@@ -1357,9 +1376,15 @@
                 header.setAttribute('onclick', `toggleEvent('${eventId}')`);
                 
                 let summaryHtml = '';
-                if (toolData && toolData.results) {
-                    const count = Array.isArray(toolData.results) ? toolData.results.length : (toolData.count || 0);
-                    summaryHtml = `<span class="action-summary">找到 ${count} 条结果</span>`;
+                if (toolData) {
+                    if (toolData.results) {
+                        const count = Array.isArray(toolData.results) ? toolData.results.length : (toolData.count || 0);
+                        summaryHtml = `<span class="action-summary">找到 ${count} 条结果</span>`;
+                    } else if (toolData.count > 0) {
+                        summaryHtml = `<span class="action-summary">找到 ${toolData.count} 条结果</span>`;
+                    } else if (toolData.total_matches > 0) {
+                        summaryHtml = `<span class="action-summary">找到 ${toolData.total_matches} 个匹配</span>`;
+                    }
                 }
                 
                 header.innerHTML = `
@@ -1371,14 +1396,47 @@
                     <div class="action-show-icon">${isExpanded ? icons.chevronUp : icons.chevronDown}</div>
                 `;
                 
-                const detailsHtml = `
-                    <div class="action-details" style="display: ${isExpanded ? 'block' : 'none'}">
-                        <div class="tool-output-wrapper">
-                            <div class="fallback-header">工具结果</div>
-                            <div class="detail-output">${escapeHtml(output)}</div>
+                // 根据工具类型生成不同的结果显示
+                let detailsHtml = '';
+                if (toolData && toolData.display_type) {
+                    switch (toolData.display_type) {
+                        case 'search_results':
+                            detailsHtml = `
+                                <div class="action-details" style="display: ${isExpanded ? 'block' : 'none'}">
+                                    <div class="tool-output-wrapper">
+                                        <div class="fallback-header">搜索结果</div>
+                                        <div class="detail-output">${escapeHtml(output)}</div>
+                                    </div>
+                                </div>
+                            `;
+                            break;
+                        case 'thinking':
+                            detailsHtml = `
+                                <div class="action-details" style="display: ${isExpanded ? 'block' : 'none'}">
+                                    <div class="thinking-detail-content">${escapeHtml(toolData.thought || output)}</div>
+                                </div>
+                            `;
+                            break;
+                        default:
+                            detailsHtml = `
+                                <div class="action-details" style="display: ${isExpanded ? 'block' : 'none'}">
+                                    <div class="tool-output-wrapper">
+                                        <div class="fallback-header">工具结果</div>
+                                        <div class="detail-output">${escapeHtml(output)}</div>
+                                    </div>
+                                </div>
+                            `;
+                    }
+                } else {
+                    detailsHtml = `
+                        <div class="action-details" style="display: ${isExpanded ? 'block' : 'none'}">
+                            <div class="tool-output-wrapper">
+                                <div class="fallback-header">工具结果</div>
+                                <div class="detail-output">${escapeHtml(output)}</div>
+                            </div>
                         </div>
-                    </div>
-                `;
+                    `;
+                }
                 
                 actionCard.insertAdjacentHTML('beforeend', detailsHtml);
             } else {
@@ -1640,7 +1698,9 @@
             switch (data.type) {
                 case 'thinking':
                     hideLoading();
-                    addThinkingStep(streamingContainer, data.content, data.event_id || 'thinking-' + Date.now());
+                    // 使用 data.tool_data 或 data.content 作为思考内容
+                    const thoughtContent = data.tool_data?.thought || data.content;
+                    addThinkingStep(streamingContainer, thoughtContent, data.event_id || 'thinking-' + Date.now());
                     break;
                     
                 case 'tool_call':
@@ -1650,7 +1710,9 @@
                     
                 case 'tool_result':
                     hideLoading();
-                    updateToolResult(data.tool_call_id, data.output, data.tool_data);
+                    // 使用 data.tool_data 或默认值
+                    const toolData = data.tool_data || {};
+                    updateToolResult(data.tool_call_id, data.output, toolData);
                     break;
                     
                 case 'answer':
