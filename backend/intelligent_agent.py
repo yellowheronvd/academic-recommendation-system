@@ -462,7 +462,7 @@ Requirements:
 3. Provide clear and concise recommendations
 4. Maintain a professional academic tone
 5. Respond in the same language as the user's query
-6. Use Chinese for the answer
+6. 使用中文回答
 
 Now generate the final answer:
 """

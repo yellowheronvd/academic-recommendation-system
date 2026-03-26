@@ -826,7 +826,7 @@ async def intelligent_search_stream(query: str = Form(...), session_id: str = Fo
                         }
                     }
                     yield f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
-                    await asyncio.sleep(0.2)  # 增加延迟，确保顺序正确
+                    await asyncio.sleep(0.1)  # 减少延迟，提高响应速度
                 
                 # 处理工具调用
                 for tool_call in step.get('tool_calls', []):

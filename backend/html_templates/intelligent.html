@@ -872,6 +872,60 @@
         let eventQueue = [];
         let isProcessingEvents = false;
         
+        // 存储键名
+        const STORAGE_KEYS = {
+            CONVERSATIONS: 'intelligent_conversations',
+            MESSAGES: 'intelligent_messages'
+        };
+        
+        // 本地存储操作函数
+        function loadFromStorage(key) {
+            try {
+                const item = localStorage.getItem(key);
+                return item ? JSON.parse(item) : null;
+            } catch (error) {
+                console.error('Error loading from storage:', error);
+                return null;
+            }
+        }
+        
+        function saveToStorage(key, data) {
+            try {
+                localStorage.setItem(key, JSON.stringify(data));
+            } catch (error) {
+                console.error('Error saving to storage:', error);
+            }
+        }
+        
+        // 加载会话历史
+        function loadConversationHistory() {
+            const stored = loadFromStorage(STORAGE_KEYS.CONVERSATIONS);
+            if (stored) {
+                conversationHistory = stored;
+            }
+        }
+        
+        // 保存会话历史
+        function saveConversationHistory() {
+            saveToStorage(STORAGE_KEYS.CONVERSATIONS, conversationHistory);
+        }
+        
+        // 加载消息历史
+        function loadMessageHistory(sessionId) {
+            const stored = loadFromStorage(STORAGE_KEYS.MESSAGES);
+            if (stored && stored[sessionId]) {
+                return stored[sessionId];
+            }
+            return [];
+        }
+        
+        // 保存消息历史
+        function saveMessageHistory(sessionId, messages) {
+            const stored = loadFromStorage(STORAGE_KEYS.MESSAGES) || {};
+            stored[sessionId] = messages;
+            saveToStorage(STORAGE_KEYS.MESSAGES, stored);
+        }
+        
         // 图标SVG
         const icons = {
             chat: `<svg class="conversation-icon" viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M3 5.5C3 4.67157 3.67157 4 4.5 4H15.5C16.3284 4 17 4.67157 17 5.5V12.5C17 13.3284 16.3284 14 15.5 14H10L6 17V14H4.5C3.67157 14 3 13.3284 3 12.5V5.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>`,
@@ -890,12 +944,78 @@
         
         // 初始化会话
         function initSession() {
-            if (!currentSessionId) {
+            // 加载会话历史
+            loadConversationHistory();
+            
+            if (conversationHistory.length > 0) {
+                // 如果有历史会话，使用第一个会话作为当前会话
+                currentSessionId = conversationHistory[0].id;
+                // 加载对应的消息历史
+                loadSessionMessages(currentSessionId);
+            } else {
+                // 如果没有历史会话，创建新会话
                 currentSessionId = generateSessionId();
                 const now = new Date();
                 const timeStr = `${now.getMonth()+1}/${now.getDate()} ${now.getHours()}:${String(now.getMinutes()).padStart(2, '0')}`;
                 addConversationToHistory(currentSessionId, "新对话", timeStr);
             }
+        }
+        
+        // 加载会话消息
+        function loadSessionMessages(sessionId) {
+            const messages = loadMessageHistory(sessionId);
+            if (messages.length > 0) {
+                messageList = messages;
+                renderMessageHistory();
+            } else {
+                // 显示欢迎消息
+                messageList = [];
+                showWelcomeMessage();
+            }
+        }
+        
+        // 渲染消息历史
+        function renderMessageHistory() {
+            const msgList = document.getElementById('msgList');
+            msgList.innerHTML = '';
+            
+            if (messageList.length === 0) {
+                showWelcomeMessage();
+                return;
+            }
+            
+            messageList.forEach(msg => {
+                if (msg.role === 'user') {
+                    const wrapper = document.createElement('div');
+                    wrapper.className = 'user-message-wrapper';
+                    wrapper.innerHTML = `<div class="user-message">${escapeHtml(msg.content)}</div>`;
+                    msgList.appendChild(wrapper);
+                } else if (msg.role === 'assistant') {
+                    const wrapper = document.createElement('div');
+                    wrapper.className = 'assistant-message-wrapper';
+                    wrapper.innerHTML = `
+                        <div class="agent-stream-display">
+                            <div class="streaming-steps-container">
+                                ${msg.content}
+                            </div>
+                        </div>
+                    `;
+                    msgList.appendChild(wrapper);
+                }
+            });
+            
+            scrollToBottom();
+        }
+        
+        // 显示欢迎消息
+        function showWelcomeMessage() {
+            const msgList = document.getElementById('msgList');
+            msgList.innerHTML = `
+                <div class="welcome-message">
+                    <h2>智能学术推荐助手</h2>
+                    <p>我可以帮你通过多轮推理找到最相关的学术资源。<br>请输入你的研究问题，我会分析并为你推荐相关论文和学者。</p>
+                </div>
+            `;
         }
         
         // 生成会话ID
@@ -913,6 +1033,7 @@
             };
             
             conversationHistory.unshift(historyItem);
+            saveConversationHistory();
             renderConversationHistory();
         }
         
@@ -1029,6 +1150,7 @@
         // 切换对话
         function switchConversation(sessionId) {
             currentSessionId = sessionId;
+            loadSessionMessages(sessionId);
             renderConversationHistory();
         }
         
@@ -1056,6 +1178,7 @@
             const saveRename = () => {
                 const newTitle = inputElement.value.trim() || "新对话";
                 item.title = newTitle;
+                saveConversationHistory();
                 renderConversationHistory();
             };
             
@@ -1086,6 +1209,14 @@
             event.stopPropagation();
             if (confirm('确定要删除这个对话吗？')) {
                 conversationHistory = conversationHistory.filter(item => item.id !== sessionId);
+                
+                // 删除对应的消息历史
+                const storedMessages = loadFromStorage(STORAGE_KEYS.MESSAGES) || {};
+                delete storedMessages[sessionId];
+                saveToStorage(STORAGE_KEYS.MESSAGES, storedMessages);
+                
+                saveConversationHistory();
+                
                 if (currentSessionId === sessionId) {
                     startNewChat();
                 } else {
@@ -1170,6 +1301,15 @@
             if (confirm(`确定要删除选中的 ${selectedConversationIds.size} 个对话吗？`)) {
                 conversationHistory = conversationHistory.filter(item => !selectedConversationIds.has(item.id));
                 
+                // 删除对应的消息历史
+                const storedMessages = loadFromStorage(STORAGE_KEYS.MESSAGES) || {};
+                selectedConversationIds.forEach(sessionId => {
+                    delete storedMessages[sessionId];
+                });
+                saveToStorage(STORAGE_KEYS.MESSAGES, storedMessages);
+                
+                saveConversationHistory();
+                
                 // 如果当前对话被删除，开始新对话
                 if (selectedConversationIds.has(currentSessionId)) {
                     startNewChat();
@@ -1181,6 +1321,14 @@
         
         // 开始新对话
         function startNewChat() {
+            // 检查当前会话是否是新对话（标题为"新对话"且没有消息）
+            const currentConversation = conversationHistory.find(item => item.id === currentSessionId);
+            if (currentConversation && currentConversation.title === "新对话" && messageList.length === 0) {
+                // 已经是新对话，显示提示
+                alert('已经是最新会话了，无需创建新会话');
+                return;
+            }
+            
             currentSessionId = generateSessionId();
             const now = new Date();
             const timeStr = `${now.getMonth()+1}/${now.getDate()} ${now.getHours()}:${String(now.getMinutes()).padStart(2, '0')}`;
@@ -1188,6 +1336,7 @@
             
             // 重置消息列表
             messageList = [];
+            saveMessageHistory(currentSessionId, messageList);
             hasAnswerStarted = false;
             expandedEvents.clear();
             
@@ -1223,6 +1372,14 @@
             wrapper.innerHTML = `<div class="user-message">${escapeHtml(content)}</div>`;
             msgList.appendChild(wrapper);
             
+            // 保存用户消息到历史
+            messageList.push({
+                role: 'user',
+                content: content,
+                timestamp: new Date().getTime()
+            });
+            saveMessageHistory(currentSessionId, messageList);
+            
             scrollToBottom();
         }
         
@@ -1243,6 +1400,19 @@
             scrollToBottom();
             
             return wrapper.querySelector('#streamingContainer');
+        }
+        
+        // 保存工具调用历史
+        function saveToolCallHistory(container) {
+            // 获取完整的工具调用历史HTML
+            const fullContent = container.closest('.assistant-message-wrapper').innerHTML;
+            // 保存到消息历史
+            messageList.push({
+                role: 'assistant',
+                content: fullContent,
+                timestamp: new Date().getTime()
+            });
+            saveMessageHistory(currentSessionId, messageList);
         }
         
         // 滚动到底部
@@ -1502,12 +1672,14 @@
             
             const answerEvent = document.createElement('div');
             answerEvent.className = 'event-item event-answer';
+            const formattedContent = formatMarkdown(content);
             answerEvent.innerHTML = `
                 <div class="answer-event">
-                    <div class="answer-content">${formatMarkdown(content)}</div>
+                    <div class="answer-content">${formattedContent}</div>
                 </div>
             `;
             container.appendChild(answerEvent);
+            
             scrollToBottom();
         }
         
@@ -1704,6 +1876,16 @@
             processEventQueue();
         }
         
+        // 保存完整的AI响应（包括工具调用）
+        function saveAIResponse(content) {
+            messageList.push({
+                role: 'assistant',
+                content: content,
+                timestamp: new Date().getTime()
+            });
+            saveMessageHistory(currentSessionId, messageList);
+        }
+        
         // 处理事件队列，确保事件按顺序处理
         function processEventQueue() {
             if (isProcessingEvents || eventQueue.length === 0) return;
@@ -1742,6 +1924,18 @@
                     hideLoading();
                     isReplying = false;
                     document.getElementById('sendButton').disabled = false;
+                    // 保存完整的工具调用历史
+                    const assistantMessage = document.getElementById('currentAssistantMessage');
+                    if (assistantMessage) {
+                        const fullContent = assistantMessage.innerHTML;
+                        // 保存到消息历史
+                        messageList.push({
+                            role: 'assistant',
+                            content: fullContent,
+                            timestamp: new Date().getTime()
+                        });
+                        saveMessageHistory(currentSessionId, messageList);
+                    }
                     break;
                     
                 case 'error':
@@ -1756,16 +1950,15 @@
                     break;
             }
             
-            // 延迟处理下一个事件，确保顺序正确
-            setTimeout(() => {
-                isProcessingEvents = false;
-                processEventQueue();
-            }, 50);
+            // 立即处理下一个事件，提高响应速度
+            isProcessingEvents = false;
+            processEventQueue();
         }
         
         // 初始化
         window.onload = function() {
             initSession();
+            renderConversationHistory();
         };
     </script>
 </body>
