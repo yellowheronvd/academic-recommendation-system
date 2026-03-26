@@ -16,7 +16,7 @@ import uuid
 # 导入外部模块
 from paper_search import paper_search
 from academic_author_search_by_name import search_author_by_name
-from academic_author_search import author_search
+from author_search import author_search
 from intent_detect import intent_detect
 
 load_dotenv()
@@ -114,7 +114,7 @@ To provide accurate, comprehensive, and well-reasoned academic recommendations b
 
 ### Tool Guidelines
 - **paper_search:** Use to search for papers by topic and return related authors
-- **author_search:** Use to search for specific authors by name or ID
+- **author_search:** Use to search for specific authors by ID (NOT by name). This tool returns the author's basic information and their latest papers.
 - **final_answer:** MANDATORY as your final action. Always submit your complete answer through this tool.
 
 ### System Status
@@ -461,14 +461,10 @@ class ToolRegistry:
         self.tools = {
             'author_search': {
                 'name': 'author_search',
-                'description': 'Search for specific authors by name or ID',
+                'description': 'Search for specific authors by ID',
                 'parameters': {
                     'type': 'object',
                     'properties': {
-                        'name': {
-                            'type': 'string',
-                            'description': 'Author name'
-                        },
                         'id': {
                             'type': 'string',
                             'description': 'Author ID'
@@ -479,7 +475,7 @@ class ToolRegistry:
                             'default': 10
                         }
                     },
-                    'required': []
+                    'required': ['id']
                 },
                 'function': self.author_search
             },
@@ -551,28 +547,39 @@ class ToolRegistry:
     
     def author_search(self, args: Dict[str, Any]) -> str:
         """作者搜索工具"""
-        name = args.get('name')
         author_id = args.get('id')
         top_k = args.get('top_k', 10)
         
         try:
             if author_id:
                 # 按ID搜索
-                search_result = author_search(scholar_id=author_id, top_k=top_k, test_mode=False)
-            elif name:
-                # 按姓名搜索
-                search_result = search_author_by_name(author_name=name, top_k=top_k, test_mode=False)
-                if isinstance(search_result, dict):
-                    search_result = search_result.get('results', [])
+                search_result = author_search(scholar_id=author_id, top_k=top_k)
             else:
-                return "Please provide either author name or ID"
+                return "Please provide author ID"
+            
+            # 检查是否有错误
+            if "error" in search_result:
+                return f"Error: {search_result['error']}"
             
             # 格式化结果
-            result = "Author search results:\n"
-            for i, author in enumerate(search_result[:5]):
-                result += f"{i+1}. {author.get('name', 'Unknown')} - {author.get('department', 'Unknown')}\n"
-                result += f"   Related papers: {author.get('related_paper_count', 0)} / Total papers: {author.get('paper_count', 0)}\n"
-                result += f"   Research area: {author.get('llm_explain', 'Unknown')}\n\n"
+            result = "Author search results:\n\n"
+            
+            # 添加学者基本信息
+            scholar = search_result['scholar']
+            result += f"Scholar: {scholar.get('name', 'Unknown')}\n"
+            result += f"Department: {scholar.get('department', 'Unknown')}\n"
+            result += f"ID: {scholar.get('id', 'Unknown')}\n"
+            result += f"Total papers: {scholar.get('total_paper_count', 0)}\n"
+            result += f"Research area: {scholar.get('llm_explain', 'Unknown')}\n\n"
+            
+            # 添加最新论文
+            papers = search_result['latest_papers']
+            result += f"Latest {len(papers)} papers:\n"
+            for i, paper in enumerate(papers[:10]):
+                result += f"{i+1}. {paper.get('title', 'Unknown')}\n"
+                result += f"   Venue: {paper.get('venue', 'Unknown')}\n"
+                result += f"   Publish time: {paper.get('publish_time', 'Unknown')}\n"
+                result += f"   Authors: {paper.get('authors', 'Unknown')}\n\n"
             
             return result
         except Exception as e:
@@ -585,20 +592,21 @@ class ToolRegistry:
         
         try:
             # 调用现有的论文搜索功能
-            search_results = paper_search(query=query, top_k=top_k, test_mode=False)
+            search_results = paper_search(query=query, top_k=top_k)
             
             # 格式化结果
             result = f"Query: {query}\n\n"
             result += "Top papers found:\n"
             for i, paper in enumerate(search_results[:5]):
                 # 解包元组
-                paper_id, title, keywords, publish_time, venue, original_authors,authors_in_school, distance = paper
+                paper_id, title, keywords, publish_time, venue, original_authors,authors_in_school, authors_in_school_ids, distance = paper
                 result += f"{i+1}. {title}\n"
                 result += f"   Authors: {original_authors}\n"
                 result += f"   Authors in school: {authors_in_school}\n"
+                result += f"   Author IDs in school: {authors_in_school_ids}\n"
                 result += f"   Year: {publish_time}\n"
                 result += f"   Venue: {venue}\n"
-                result += f"   Keywords: {keywords}\n\n"
+                result += f"   Keywords: {keywords}\n"
                 result += f"   Distance: {distance:.6f}\n\n"
             
             return result

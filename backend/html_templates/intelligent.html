@@ -795,7 +795,7 @@
     <!-- 左侧任务栏 -->
     <div class="sidebar">
         <div class="sidebar-header">
-            <button class="back-btn" onclick="window.location.href='results.html'" title="返回结果页">
+            <button class="back-btn" onclick="window.location.href='/'" title="返回结果页">
                 <svg width="20" height="20" viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg">
                     <path d="M12.5 15L7.5 10L12.5 5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
                 </svg>
@@ -1444,16 +1444,6 @@
             answerEvent.innerHTML = `
                 <div class="answer-event">
                     <div class="answer-content">${formatMarkdown(content)}</div>
-                    <div class="answer-toolbar">
-                        <button class="toolbar-button" onclick="copyAnswer(this)">
-                            ${icons.copy}
-                            复制
-                        </button>
-                        <button class="toolbar-button" onclick="addToKnowledgeBase(this)">
-                            ${icons.add}
-                            添加到知识库
-                        </button>
-                    </div>
                 </div>
             `;
             container.appendChild(answerEvent);

@@ -21,6 +21,9 @@ except ImportError:
 # 导入LangGraph应用实例
 from agent import app as langgraph_app
 
+# 导入智能代理引擎
+from intelligent_agent import create_agent_engine
+
 def serialize_state(state):
     """将状态转换为可JSON序列化的格式"""
     if state is None:
@@ -142,6 +145,30 @@ async def root(request: Request, session_id: str = Cookie(None)):
             ],
             "original_query": "",
             "expanded_query": ""
+        }
+    )
+    
+    # 设置session_id cookie
+    response.set_cookie(key="session_id", value=session_id, httponly=True)
+    return response
+
+# 智能代理页面路由
+@app.get("/intelligent")
+async def intelligent_page(request: Request, session_id: str = Cookie(None)):
+    """智能代理页面"""
+    # 如果没有session_id，创建一个新的
+    if not session_id:
+        session_id = str(uuid.uuid4())
+    
+    # 确保session_id在sessions中存在
+    if session_id not in sessions:
+        sessions[session_id] = SessionData()
+        sessions[session_id].thread_id = str(uuid.uuid4())
+    
+    response = templates.TemplateResponse(
+        "intelligent.html", 
+        {
+            "request": request
         }
     )
     
@@ -725,6 +752,99 @@ async def new_chat(session_id: str = Cookie(None)):
     sessions[session_id].thread_id = str(uuid.uuid4())
     
     return {"success": True, "message": "新对话已开始"}
+
+# 智能代理流式搜索路由
+@app.post("/intelligent/search/stream")
+async def intelligent_search_stream(query: str = Form(...), session_id: str = Form(...)):
+    """处理智能代理的流式搜索请求"""
+    # 确保session_id存在
+    if not session_id:
+        session_id = str(uuid.uuid4())
+    
+    # 确保session_id在sessions中存在
+    if session_id not in sessions:
+        sessions[session_id] = SessionData()
+        sessions[session_id].thread_id = str(uuid.uuid4())
+    
+    session_data = sessions[session_id]
+    
+    async def generate_stream():
+        try:
+            # 创建智能代理引擎
+            engine = create_agent_engine()
+            
+            # 执行智能代理
+            state = engine.execute(query)
+            
+            # 发送思考步骤
+            for step in state['round_steps']:
+                if step.get('thought'):
+                    data = {
+                        "type": "thinking",
+                        "content": step['thought'],
+                        "event_id": f"thinking-{step['iteration']}"
+                    }
+                    yield f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
+                    await asyncio.sleep(0.1)
+                
+                # 发送工具调用
+                for tool_call in step.get('tool_calls', []):
+                    data = {
+                        "type": "tool_call",
+                        "tool_name": tool_call['name'],
+                        "arguments": tool_call['args'],
+                        "tool_call_id": tool_call['id']
+                    }
+                    yield f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
+                    await asyncio.sleep(0.1)
+                    
+                    # 发送工具结果
+                    data = {
+                        "type": "tool_result",
+                        "tool_call_id": tool_call['id'],
+                        "output": tool_call['result'].get('output', ''),
+                        "tool_data": {}
+                    }
+                    yield f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
+                    await asyncio.sleep(0.1)
+            
+            # 发送最终答案
+            if state.get('final_answer'):
+                data = {
+                    "type": "answer",
+                    "content": state['final_answer']
+                }
+                yield f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
+                await asyncio.sleep(0.1)
+            
+            # 发送完成信号
+            data = {
+                "type": "complete"
+            }
+            yield f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
+        except Exception as e:
+            data = {
+                "type": "error",
+                "message": str(e)
+            }
+            try:
+                yield f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
+            except BrokenPipeError:
+                # 前端断开连接，停止发送
+                return
+            except Exception:
+                # 其他错误，继续执行
+                pass
+    
+    return StreamingResponse(
+        generate_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no"
+        }
+    )
 
 # 意见反馈路由
 @app.post("/feedback")

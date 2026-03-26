@@ -15,7 +15,6 @@ def paper_search(
     db_path: str = r"D:\hjf\academic-recommendation-system\backend\data\papers.db",
     query: str = None,
     top_k: int = 100,
-    test_mode: bool = True
 ) -> List[Tuple]:
     """
     优化的学术论文搜索功能
@@ -23,8 +22,7 @@ def paper_search(
     Args:
         db_path: SQLite 数据库路径
         query: 查询的问题
-        top_k: 返回结果数量
-        test_mode: 是否运行测试并打印结果
+        top_k: 返回结果数量       
     
     Returns:
         搜索结果列表，每个元素包含论文详情和距离
@@ -57,6 +55,7 @@ def paper_search(
                     p.venue,
                     p.original_author,
                     GROUP_CONCAT(s.name, '; ') AS authors,
+                    GROUP_CONCAT(REPLACE(s.scholar_id, 'scholar_', ''), '; ') AS author_ids,
                     distance
                   FROM vec_papers vp
                   LEFT JOIN papers p ON p.vector_id = vp.vector_id
@@ -84,21 +83,6 @@ def paper_search(
         end_time = time.time()
         print(f"查询耗时: {end_time - start_time:.4f} 秒")
         
-        # 打印结果（如果在测试模式）
-        if test_mode:
-            print("\nSearch results with paper details:")
-            print("=" * 80)
-            for row in search_results:
-                paper_id, title, keywords, publish_time, venue, original_authors, authors, distance = row
-                print(f"Paper ID: {paper_id}")
-                print(f"Title: {title}")
-                print(f"Keywords: {keywords}")
-                print(f"Publish Time: {publish_time}")
-                print(f"Venue: {venue}")
-                print(f"Original Authors: {original_authors}")
-                print(f"Authors: {authors}")
-                print(f"Distance: {distance:.6f}")
-                print("-" * 80)
         
         return search_results
         
@@ -108,7 +92,7 @@ def paper_search(
 
 # 测试函数
 if __name__ == "__main__":
-    search_results = paper_search(query= '社会网络',  top_k=10 , test_mode=False)
+    search_results = paper_search(query= '社会网络',  top_k=10)
     print(f"结果类型: {type(search_results)}")
     print(f"结果数量: {len(search_results)}")
     print(search_results)
