@@ -581,6 +581,30 @@
             background-color: #3a56d1;
         }
         
+        .input-buttons {
+            display: flex;
+            gap: 8px;
+        }
+
+        .stop-button {
+            padding: 8px 16px;
+            background-color: var(--td-error-color);
+            color: white;
+            border: none;
+            border-radius: 8px;
+            cursor: pointer;
+            font-weight: 500;
+            font-size: 14px;
+            transition: all 0.2s;
+            display: flex;
+            align-items: center;
+            gap: 4px;
+        }
+
+        .stop-button:hover {
+            background-color: #dc2626;
+        }
+
         .input-area button:disabled {
             background-color: #ccc;
             cursor: not-allowed;
@@ -846,12 +870,20 @@
         <div class="input-area-wrapper">
             <form class="input-area" onsubmit="handleSubmit(event)">
                 <input type="text" name="query" id="messageInput" placeholder="输入你的研究问题..." required autocomplete="off">
-                <button type="submit" id="sendButton">
-                    <svg width="16" height="16" viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg" style="margin-right: 4px;">
-                        <path d="M3.5 10H16.5M16.5 10L11.5 5M16.5 10L11.5 15" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-                    </svg>
-                    发送
-                </button>
+                <div class="input-buttons">
+                    <button type="button" id="stopButton" class="stop-button" style="display: none;" onclick="handleStop()">
+                        <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
+                            <rect x="5" y="5" width="6" height="6" rx="1" />
+                        </svg>
+                        停止
+                    </button>
+                    <button type="submit" id="sendButton">
+                        <svg width="16" height="16" viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg" style="margin-right: 4px;">
+                            <path d="M3.5 10H16.5M16.5 10L11.5 5M16.5 10L11.5 15" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+                        </svg>
+                        发送
+                    </button>
+                </div>
             </form>
             <div class="model-info">
                 智能推理模式 · 信息管理学院闵超课题组
@@ -871,6 +903,8 @@
         let selectedConversationIds = new Set();
         let eventQueue = [];
         let isProcessingEvents = false;
+        let isStopping = false;
+        let currentAssistantMessageId = null;
         
         // 存储键名
         const STORAGE_KEYS = {
@@ -1415,6 +1449,62 @@
             saveMessageHistory(currentSessionId, messageList);
         }
         
+        // 处理停止生成
+        function handleStop() {
+            if (!currentStream) return;
+            
+            // 显示停止中状态
+            isStopping = true;
+            const stopButton = document.getElementById('stopButton');
+            stopButton.innerHTML = '<svg width="16" height="16" viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg"><circle cx="10" cy="10" r="8" stroke="currentColor" stroke-width="2"><animate attributeName="stroke-dasharray" values="50.26548245743669 50.26548245743669;50.26548245743669 0;50.26548245743669 50.26548245743669" dur="1s" repeatCount="indefinite" /></circle></svg> 停止中...';
+            stopButton.disabled = true;
+            
+            // 发送停止请求到后端
+            fetch('/intelligent/stop', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/x-www-form-urlencoded'
+                },
+                body: `session_id=${currentSessionId}&message_id=${currentAssistantMessageId}`
+            })
+            .then(response => response.json())
+            .then(data => {
+                console.log('Stop request response:', data);
+                // 等待一段时间让后端发送停止事件
+                setTimeout(() => {
+                    // 关闭当前流
+                    if (currentStream) {
+                        currentStream.cancel();
+                        currentStream = null;
+                    }
+                    
+                    // 重置状态
+                    isReplying = false;
+                    isStopping = false;
+                    
+                    // 恢复按钮状态
+                    document.getElementById('stopButton').style.display = 'none';
+                    document.getElementById('sendButton').style.display = 'flex';
+                    document.getElementById('sendButton').disabled = false;
+                    const stopButton = document.getElementById('stopButton');
+                    stopButton.innerHTML = '<svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><rect x="5" y="5" width="6" height="6" rx="1" /></svg> 停止';
+                    stopButton.disabled = false;
+                }, 1000);
+            })
+            .catch(error => {
+                console.error('Error stopping generation:', error);
+                // 发生错误时也恢复按钮状态
+                isReplying = false;
+                isStopping = false;
+                document.getElementById('stopButton').style.display = 'none';
+                document.getElementById('sendButton').style.display = 'flex';
+                document.getElementById('sendButton').disabled = false;
+                const stopButton = document.getElementById('stopButton');
+                stopButton.innerHTML = '<svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><rect x="5" y="5" width="6" height="6" rx="1" /></svg> 停止';
+                stopButton.disabled = false;
+            });
+        }
+
         // 滚动到底部
         function scrollToBottom() {
             const chatScrollBox = document.getElementById('chatScrollBox');
@@ -1765,14 +1855,18 @@
             if (message && !isReplying) {
                 isReplying = true;
                 
+                // 显示停止按钮，隐藏发送按钮
+                document.getElementById('sendButton').style.display = 'none';
+                document.getElementById('stopButton').style.display = 'flex';
+                
+                // 生成 assistant message ID
+                currentAssistantMessageId = 'msg_' + Date.now() + '_' + Math.floor(Math.random() * 1000);
+                
                 // 添加用户消息
                 addUserMessage(message);
                 
                 // 清空输入框
                 document.getElementById('messageInput').value = '';
-                
-                // 禁用按钮
-                document.getElementById('sendButton').disabled = true;
                 
                 // 更新会话标题
                 if (currentSessionId) {
@@ -1780,6 +1874,7 @@
                     if (conversation && conversation.title === "新对话") {
                         const newTitle = generateConversationTitle(message);
                         conversation.title = newTitle;
+                        saveConversationHistory(); // 保存到本地存储
                         renderConversationHistory();
                     }
                 }
@@ -1814,6 +1909,11 @@
                 const decoder = new TextDecoder();
                 let buffer = '';
                 
+                // 存储当前流，用于停止功能
+                currentStream = {
+                    cancel: () => reader.cancel()
+                };
+                
                 reader.read().then(function processChunk({ done, value }) {
                     if (done) {
                         if (buffer.length) {
@@ -1821,7 +1921,8 @@
                             buffer = '';
                         }
                         isReplying = false;
-                        document.getElementById('sendButton').disabled = false;
+                        document.getElementById('stopButton').style.display = 'none';
+                        document.getElementById('sendButton').style.display = 'flex';
                         hideLoading();
                         return;
                     }
@@ -1858,7 +1959,8 @@
             }).catch(error => {
                 console.error('Error:', error);
                 isReplying = false;
-                document.getElementById('sendButton').disabled = false;
+                document.getElementById('stopButton').style.display = 'none';
+                document.getElementById('sendButton').style.display = 'flex';
                 hideLoading();
                 
                 const errorMessage = document.createElement('div');
@@ -1928,6 +2030,23 @@
                     const assistantMessage = document.getElementById('currentAssistantMessage');
                     if (assistantMessage) {
                         const fullContent = assistantMessage.innerHTML;
+                        // 保存到消息历史
+                        messageList.push({
+                            role: 'assistant',
+                            content: fullContent,
+                            timestamp: new Date().getTime()
+                        });
+                        saveMessageHistory(currentSessionId, messageList);
+                    }
+                    break;
+                    
+                case 'stop':
+                    hideLoading();
+                    isReplying = false;
+                    // 保存已经生成的内容
+                    const stoppedAssistantMessage = document.getElementById('currentAssistantMessage');
+                    if (stoppedAssistantMessage) {
+                        const fullContent = stoppedAssistantMessage.innerHTML;
                         // 保存到消息历史
                         messageList.push({
                             role: 'assistant',

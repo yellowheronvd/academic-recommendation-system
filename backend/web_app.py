@@ -779,6 +779,9 @@ async def intelligent_search_stream(query: str = Form(...), session_id: str = Fo
             
             def callback(step):
                 """同步回调函数，将步骤添加到队列"""
+                # 检查是否被中断
+                if session_data.interrupted:
+                    return
                 event_queue.put_nowait(step)
             
             # 启动智能代理执行（非阻塞）
@@ -787,9 +790,14 @@ async def intelligent_search_stream(query: str = Form(...), session_id: str = Fo
             
             def run_agent():
                 nonlocal state
-                state = engine.execute(query, callback=callback)
-                # 执行完成后发送 None 作为结束信号
-                event_queue.put_nowait(None)
+                try:
+                    state = engine.execute(query, callback=callback)
+                except Exception as e:
+                    print(f"Agent execution error: {e}")
+                finally:
+                    # 执行完成后发送 None 作为结束信号
+                    if not session_data.interrupted:
+                        event_queue.put_nowait(None)
             
             # 在后台线程中执行智能代理
             thread = threading.Thread(target=run_agent)
@@ -803,6 +811,16 @@ async def intelligent_search_stream(query: str = Form(...), session_id: str = Fo
             
             # 处理队列中的事件
             while True:
+                # 检查是否被中断
+                if session_data.interrupted:
+                    # 发送停止事件
+                    data = {
+                        "type": "stop",
+                        "reason": "user_requested"
+                    }
+                    yield f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
+                    break
+                
                 step = await event_queue.get()
                 
                 # 检查是否执行完成
@@ -885,7 +903,7 @@ async def intelligent_search_stream(query: str = Form(...), session_id: str = Fo
                         processed_tool_calls.add(tool_call_key)
             
             # 发送最终答案
-            if state and state.get('final_answer'):
+            if state and state.get('final_answer') and not session_data.interrupted:
                 data = {
                     "type": "answer",
                     "content": state['final_answer']
@@ -894,10 +912,11 @@ async def intelligent_search_stream(query: str = Form(...), session_id: str = Fo
                 await asyncio.sleep(0.1)
             
             # 发送完成信号
-            data = {
-                "type": "complete"
-            }
-            yield f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
+            if not session_data.interrupted:
+                data = {
+                    "type": "complete"
+                }
+                yield f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
         except Exception as e:
             data = {
                 "type": "error",
@@ -911,6 +930,9 @@ async def intelligent_search_stream(query: str = Form(...), session_id: str = Fo
             except Exception:
                 # 其他错误，继续执行
                 pass
+        finally:
+            # 重置中断状态
+            session_data.interrupted = False
     
     return StreamingResponse(
         generate_stream(),
@@ -921,6 +943,17 @@ async def intelligent_search_stream(query: str = Form(...), session_id: str = Fo
             "X-Accel-Buffering": "no"
         }
     )
+
+# 停止智能代理执行的路由
+@app.post("/intelligent/stop")
+async def stop_intelligent(session_id: str = Form(...), message_id: str = Form(...)):
+    """停止智能代理的执行"""
+    if session_id in sessions:
+        session_data = sessions[session_id]
+        session_data.interrupted = True
+        return {"success": True, "message": "停止请求已发送"}
+    else:
+        return {"success": False, "message": "会话不存在"}
 
 # 意见反馈路由
 @app.post("/feedback")
