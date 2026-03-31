@@ -107,20 +107,20 @@ class AgentEngine:
 
 **步骤 3：制定检索策略**
 - 首次检索目标：探查数据库覆盖范围和信息密度，而非获取最终答案
-- 设置较大的检索数量（如 50 篇）以获得足够的统计样本
+- 设置较大的检索数量（如 20 篇）以获得足够的统计样本
 - 准备 2-3 个备选检索词（同义词、上下位词、相关术语）用于后续迭代
 
 #### 第二阶段：行动 - 执行检索
 
 **首次检索（探索性）**
 - 使用 HyDE 生成的扩展查询进行首次 paper_search
-- 设置 top_k=50（或最大允许值）以获取广泛的样本
+- 设置 top_k=20（或最大允许值）以获取广泛的样本
 - 目标：评估数据库对该主题的覆盖程度、识别主要子领域、发现高频作者和机构
 
 **后续检索（针对性）**
 - 根据首次检索结果的分析，选择 1-2 个最有价值的方向进行深入检索
 - 使用从结果中提炼出的更精确术语（如从论文标题/关键词中发现的专业术语）
-- 设置适中的 top_k（10-20 篇）聚焦核心文献
+- 设置适中的 top_k（5-15 篇）聚焦核心文献
 - 交叉验证：使用不同但相关的检索词验证发现的趋势和模式
 
 **学者检索策略**
@@ -216,8 +216,8 @@ class AgentEngine:
 **paper_search**
 - 用途：按主题搜索论文并返回相关作者
 - 使用策略：
-  * 首次检索：top_k=50，使用 HyDE 扩展的长查询
-  * 后续检索：top_k=10-20，使用精确术语
+  * 首次检索：top_k=20，使用 HyDE 扩展的长查询
+  * 后续检索：top_k=5-15，使用精确术语
   * 可多次使用，搭配不同的扩展查询以确保全面覆盖
 - 检索词优化：可以在使用工具后，从结果中了解更精确的术语，然后进行交叉验证
 
@@ -320,8 +320,8 @@ class AgentEngine:
                 "timestamp": time.time()
             }
             
-            # 立即调用回调，发送思考步骤
-            if callback and step.get('thought'):
+            # 立即调用回调，发送思考步骤（即使thought为空也要触发，以便处理后续的工具调用）
+            if callback:
                 callback(step.copy())
             
             # 2. 检查是否完成
@@ -535,13 +535,18 @@ class AgentEngine:
     def generate_reflection(self, tool_name: str, result: str) -> str:
         """生成反思"""
         reflection_prompt = f"""
-Evaluate the result of calling tool {tool_name} and decide the next action.
+请简洁评估工具调用结果并决定下一步行动：
 
-工具返回结果：{result}
-请用中文
-Think:
-1. Does the result satisfy the requirement?
-2. What should be done next?
+**评估要点：**
+1. 结果相关性：结果是否与查询相关？
+2. 信息充分性：结果是否足够回答用户问题？
+3. 下一步行动：是否需要继续搜索或已可得出结论？
+
+**工具调用详情：**
+- 工具名称：{tool_name}
+- 工具返回结果：{result}
+
+请用中文简洁分析，并明确下一步行动。
 """
         
         try:
@@ -738,8 +743,8 @@ class ToolRegistry:
             
             # 格式化结果
             result = f"Query: {query}\n\n"
-            result += "Top papers found:\n"
-            for i, paper in enumerate(search_results[:5]):
+            result += f"Top {len(search_results)} papers found:\n"
+            for i, paper in enumerate(search_results):
                 # 解包元组
                 paper_id, title, keywords, publish_time, venue, original_authors,authors_in_school, authors_in_school_ids, distance = paper
                 result += f"{i+1}. {title}\n"
@@ -787,29 +792,42 @@ def create_agent_engine():
     
     return AgentEngine(config, llm, tool_registry)
 
-# 测试智能体引擎
-if __name__ == "__main__":
-    engine = create_agent_engine()
-    query = "多普勒雷达在气象学中的应用现状和未来发展趋势是什么？"
+def real_time_output_callback(step_data):
+    """实时输出回调函数"""
+    # 检查是否包含完整的工具调用结果（有结果输出），避免重复输出中间步骤
+    has_completed_tool_call = (
+        'tool_calls' in step_data and 
+        len(step_data['tool_calls']) > 0 and 
+        any('result' in tc and tc['result'].get('output') for tc in step_data['tool_calls'])
+    )
     
-    print(f"Query: {query}")
-    print("=" * 80)
-    
-    state = engine.execute(query)
-    
-    print("Final Answer:")
-    print("=" * 80)
-    print(state['final_answer'])
-    
-    print("\nExecution Steps:")
-    print("=" * 80)
-    for i, step in enumerate(state['round_steps']):
-        print(f"Step {i+1}:")
-        print(f"Thought: {step['thought']}")
-        for j, tool_call in enumerate(step['tool_calls']):
+    if has_completed_tool_call:
+        # 只输出已完成的工具调用
+        for j, tool_call in enumerate(step_data['tool_calls']):
+            print(f"\n[Real-time Step {step_data['iteration']+1}]")
+            if step_data.get('thought'):  # 即使thought为空也输出其他信息
+                print(f"Thought: {step_data['thought']}")
+            else:
+                print("Thought: [No explicit thought provided]")
             print(f"Tool {j+1}: {tool_call['name']}")
             print(f"Arguments: {tool_call['args']}")
             print(f"Result: {tool_call['result']['output']}")
             if tool_call.get('reflection'):
-                print(f"Reflection: {tool_call['reflection']}")
-        print()
+                reflection_text = tool_call['reflection']
+                print(f"Reflection: {reflection_text}")
+            print("-" * 60)
+
+# 测试智能体引擎
+if __name__ == "__main__":
+    engine = create_agent_engine()
+    query = "相控阵雷达"
+    
+    print(f"Query: {query}")
+    print("=" * 80)
+    
+    # 使用回调函数实现实时输出
+    state = engine.execute(query, callback=real_time_output_callback)
+    
+    print("\nFinal Answer:")
+    print("=" * 80)
+    print(state['final_answer'])

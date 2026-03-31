@@ -80,9 +80,7 @@ def paper_search(
         search_results = search_papers(query_vector, top_k=top_k)
         
         # 计算并输出耗时
-        end_time = time.time()
-        print(f"查询耗时: {end_time - start_time:.4f} 秒")
-        
+        end_time = time.time()       
         
         return search_results
         
