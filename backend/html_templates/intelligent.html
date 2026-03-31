@@ -356,6 +356,10 @@
             overflow: hidden;
         }
         
+        .action-card.reflection {
+            border-left: 3px solid #f59e0b; /* 黄色边框表示反思 */
+        }
+        
         .action-header {
             padding: 10px 12px;
             cursor: pointer;
@@ -504,6 +508,39 @@
             padding-left: 12px;
             margin: 8px 0;
             color: var(--td-text-color-secondary);
+        }
+        
+        /* Markdown 表格样式 */
+        .answer-content table.markdown-table {
+            width: 100%;
+            border-collapse: collapse;
+            margin: 12px 0;
+            font-size: 14px;
+        }
+        
+        .answer-content table.markdown-table th,
+        .answer-content table.markdown-table td {
+            border: 1px solid var(--td-component-stroke);
+            padding: 8px 12px;
+            text-align: left;
+        }
+        
+        .answer-content table.markdown-table th {
+            background-color: var(--td-bg-color-container-hover);
+            font-weight: 600;
+            color: var(--td-text-color-primary);
+        }
+        
+        .answer-content table.markdown-table td {
+            color: var(--td-text-color-secondary);
+        }
+        
+        .answer-content table.markdown-table tr:nth-child(even) {
+            background-color: var(--td-bg-color-page);
+        }
+        
+        .answer-content table.markdown-table tr:hover {
+            background-color: var(--td-bg-color-container-hover);
         }
         
         .answer-toolbar {
@@ -1027,10 +1064,15 @@
                 } else if (msg.role === 'assistant') {
                     const wrapper = document.createElement('div');
                     wrapper.className = 'assistant-message-wrapper';
+                    // 为历史消息生成唯一的ID，避免与当前活动的消息容器冲突
+                    let content = msg.content;
+                    // 更精确地移除可能冲突的ID，避免误删内容
+                    content = content.replace(/\s+id="currentAssistantMessage"/g, ''); // 移除特定冲突ID（前面带空格以确保是属性）
+                    content = content.replace(/\s+id="streamingContainer"/g, ''); // 移除特定冲突ID（前面带空格以确保是属性）
                     wrapper.innerHTML = `
                         <div class="agent-stream-display">
                             <div class="streaming-steps-container">
-                                ${msg.content}
+                                ${content}
                             </div>
                         </div>
                     `;
@@ -1567,6 +1609,38 @@
             scrollToBottom();
         }
         
+        // 添加反思步骤
+        function addReflectionStep(container, content, eventId) {
+            // 总是创建新的反思事件，不更新现有事件
+            const reflectionEvent = document.createElement('div');
+            reflectionEvent.className = 'event-item';
+            reflectionEvent.id = `event-${eventId}`;
+            
+            const isExpanded = expandedEvents.has(eventId);
+            
+            reflectionEvent.innerHTML = `
+                <div class="tool-event">
+                    <div class="action-card reflection">
+                        <div class="action-header" onclick="toggleEvent('${eventId}')">
+                            <div class="action-title">
+                                <svg class="action-title-icon" viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M10 17.5C14.1421 17.5 17.5 14.1421 17.5 10C17.5 5.85786 14.1421 2.5 10 2.5C5.85786 2.5 2.5 5.85786 2.5 10C2.5 14.1421 5.85786 17.5 10 17.5Z" stroke="#f59e0b" stroke-width="1.5"/><path d="M10 13C11.6569 13 13 11.6569 13 10C13 8.34315 11.6569 7 10 7C8.34315 7 7 8.34315 7 10C7 11.6569 8.34315 13 10 13Z" stroke="#f59e0b" stroke-width="1.5"/><path d="M10 5V5.01" stroke="#f59e0b" stroke-width="1.5" stroke-linecap="round"/></svg>
+                                <span class="action-name">反思</span>
+                                <span class="action-summary">${escapeHtml(content.substring(0, 50))}${content.length > 50 ? '...' : ''}</span>
+                            </div>
+                            <div class="action-show-icon">${isExpanded ? icons.chevronUp : icons.chevronDown}</div>
+                        </div>
+                        <div class="action-details" style="display: ${isExpanded ? 'block' : 'none'}">
+                            <div class="thinking-detail-content">${escapeHtml(content)}</div>
+                        </div>
+                    </div>
+                </div>
+            `;
+            
+            container.appendChild(reflectionEvent);
+            
+            scrollToBottom();
+        }
+        
         // 添加工具步骤
         function addToolStep(container, toolName, args, eventId) {
             const toolEvent = document.createElement('div');
@@ -1773,11 +1847,11 @@
             scrollToBottom();
         }
         
-        // 简单的Markdown格式化
+        // 简单的 Markdown 格式化
         function formatMarkdown(text) {
             if (!text) return '';
             
-            // 转义HTML
+            // 转义 HTML
             let html = escapeHtml(text);
             
             // 代码块
@@ -1804,6 +1878,9 @@
             // 链接
             html = html.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" target="_blank">$1</a>');
             
+            // Markdown 表格解析
+            html = parseMarkdownTable(html);
+            
             // 段落
             html = html.replace(/\n\n/g, '</p><p>');
             html = '<p>' + html + '</p>';
@@ -1811,6 +1888,77 @@
             // 清理空段落
             html = html.replace(/<p><\/p>/g, '');
             
+            return html;
+        }
+        
+        // 解析 Markdown 表格
+        function parseMarkdownTable(text) {
+            const lines = text.split('\n');
+            let result = [];
+            let inTable = false;
+            let tableRows = [];
+            
+            for (let i = 0; i < lines.length; i++) {
+                const line = lines[i];
+                
+                // 检测表格分隔行（包含 |---|---| 的行）
+                if (line.trim().match(/^\|?\s*[-:|]+\s*\|?\s*$/)) {
+                    inTable = true;
+                    continue; // 跳过分隔行
+                }
+                
+                // 检测表格行（包含 | 的行）
+                if (line.trim().startsWith('|') && line.trim().endsWith('|')) {
+                    inTable = true;
+                    const cells = line.split('|').map(cell => cell.trim()).filter(cell => cell !== '');
+                    tableRows.push(cells);
+                } else {
+                    // 非表格行
+                    if (inTable && tableRows.length > 0) {
+                        // 结束表格
+                        result.push(buildHtmlTable(tableRows));
+                        tableRows = [];
+                        inTable = false;
+                    }
+                    result.push(line);
+                }
+            }
+            
+            // 处理末尾的表格
+            if (inTable && tableRows.length > 0) {
+                result.push(buildHtmlTable(tableRows));
+            }
+            
+            return result.join('\n');
+        }
+        
+        // 构建 HTML 表格
+        function buildHtmlTable(rows) {
+            if (rows.length === 0) return '';
+            
+            let html = '<table class="markdown-table">\n';
+            
+            // 表头
+            html += '<thead>\n<tr>\n';
+            for (const cell of rows[0]) {
+                html += `<th>${cell}</th>\n`;
+            }
+            html += '</tr>\n</thead>\n';
+            
+            // 表体
+            if (rows.length > 1) {
+                html += '<tbody>\n';
+                for (let i = 1; i < rows.length; i++) {
+                    html += '<tr>\n';
+                    for (const cell of rows[i]) {
+                        html += `<td>${cell}</td>\n`;
+                    }
+                    html += '</tr>\n';
+                }
+                html += '</tbody>\n';
+            }
+            
+            html += '</table>';
             return html;
         }
         
@@ -2004,6 +2152,13 @@
                     addThinkingStep(streamingContainer, thoughtContent, data.event_id || 'thinking-' + Date.now());
                     break;
                     
+                case 'reflection':
+                    hideLoading();
+                    // 使用 data.tool_data 或 data.content 作为反思内容
+                    const reflectionContent = data.tool_data?.reflection || data.content;
+                    addReflectionStep(streamingContainer, reflectionContent, data.event_id || 'reflection-' + Date.now());
+                    break;
+                    
                 case 'tool_call':
                     hideLoading();
                     addToolStep(streamingContainer, data.tool_name, data.arguments, data.tool_call_id || 'tool-' + Date.now());
@@ -2029,7 +2184,10 @@
                     // 保存完整的工具调用历史
                     const assistantMessage = document.getElementById('currentAssistantMessage');
                     if (assistantMessage) {
-                        const fullContent = assistantMessage.innerHTML;
+                        let fullContent = assistantMessage.innerHTML;
+                        // 移除可能冲突的ID，确保保存的内容不会在重新渲染时造成冲突
+                        fullContent = fullContent.replace(/\s+id="[^"]*?"/g, ''); // 移除所有ID属性（更精确的匹配）
+                        fullContent = fullContent.replace(/currentAssistantMessage/g, 'assistant-message'); // 替换特定ID引用
                         // 保存到消息历史
                         messageList.push({
                             role: 'assistant',
@@ -2046,7 +2204,10 @@
                     // 保存已经生成的内容
                     const stoppedAssistantMessage = document.getElementById('currentAssistantMessage');
                     if (stoppedAssistantMessage) {
-                        const fullContent = stoppedAssistantMessage.innerHTML;
+                        let fullContent = stoppedAssistantMessage.innerHTML;
+                        // 移除可能冲突的ID，确保保存的内容不会在重新渲染时造成冲突
+                        fullContent = fullContent.replace(/\s+id="[^"]*?"/g, ''); // 移除所有ID属性（更精确的匹配）
+                        fullContent = fullContent.replace(/currentAssistantMessage/g, 'assistant-message'); // 替换特定ID引用
                         // 保存到消息历史
                         messageList.push({
                             role: 'assistant',

@@ -772,7 +772,7 @@ def initialize_llm():
         model_provider="openai",
         base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
         api_key=os.getenv("agent_API_KEY"),
-        temperature=0.0
+        temperature=0.0,
     )
     return llm
 

@@ -101,6 +101,7 @@ class SessionData:
         self.interrupted = False
         self.thread_id = None  # 用于存储每个会话的thread ID
         self.current_node = None  # 用于存储当前节点
+        self.conversation_history = []  # 用于存储对话历史
         # 记录上次发送的 SSE 内容，防止重复发送
         self.last_sent = {
             "message": None,
@@ -791,13 +792,43 @@ async def intelligent_search_stream(query: str = Form(...), session_id: str = Fo
             def run_agent():
                 nonlocal state
                 try:
-                    state = engine.execute(query, callback=callback)
+                    # 使用会话中的对话历史作为上下文
+                    llm_context = session_data.conversation_history
+                    state = engine.execute(query, llm_context=llm_context, callback=callback)
                 except Exception as e:
                     print(f"Agent execution error: {e}")
+                    import traceback
+                    traceback.print_exc()  # 打印完整错误堆栈
                 finally:
                     # 执行完成后发送 None 作为结束信号
                     if not session_data.interrupted:
                         event_queue.put_nowait(None)
+                        # 将本次对话添加到历史中
+                        if state and state.get('final_answer'):
+                            # 添加用户查询和AI回答到对话历史
+                            session_data.conversation_history.append({"role": "user", "content": query})
+                            session_data.conversation_history.append({"role": "assistant", "content": state['final_answer']})
+                        
+                        # 记录状态到日志文件，便于追踪问题
+                        import json
+                        import os
+                        from datetime import datetime
+                        
+                        log_entry = {
+                            "timestamp": datetime.now().isoformat(),
+                            "session_id": session_id,
+                            "query": query,
+                            "state": state,
+                            "conversation_history_length": len(session_data.conversation_history) if session_data.conversation_history else 0
+                        }
+                        
+                        # 将状态信息写入日志文件
+                        log_file_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "agent_execution_log.jsonl")
+                        try:
+                            with open(log_file_path, "a", encoding="utf-8") as f:
+                                f.write(json.dumps(log_entry, ensure_ascii=False, default=str) + "\n")
+                        except Exception as log_error:
+                            print(f"Failed to write to log file: {log_error}")
             
             # 在后台线程中执行智能代理
             thread = threading.Thread(target=run_agent)
@@ -806,8 +837,12 @@ async def intelligent_search_stream(query: str = Form(...), session_id: str = Fo
             
             # 用于跟踪已处理的步骤和工具调用
             processed_tool_calls = set()
+            processed_tool_starts = set()  # 跟踪已发送的工具调用开始事件
+            processed_reflections = set()
+            processed_thoughts = set()  # 跟踪已发送的思考事件
             event_counter = 0
             thought_counter = 0
+            reflection_counter = 0
             
             # 处理队列中的事件
             while True:
@@ -827,31 +862,38 @@ async def intelligent_search_stream(query: str = Form(...), session_id: str = Fo
                 if step is None:
                     break
                 
-                # 处理思考步骤
-                if step.get('thought'):
-                    # 生成唯一的 eventId，确保每一步都创建新的思考事件
-                    event_id = f"thinking-{thought_counter}-{event_counter}"
-                    event_counter += 1
-                    thought_counter += 1
-                    data = {
-                        "type": "thinking",
-                        "content": step['thought'],
-                        "event_id": event_id,
-                        "display_type": "thinking",
-                        "tool_data": {
-                            "thought": step['thought'],
-                            "display_type": "thinking"
+                # 处理思考步骤 - 只处理非空的思考内容，避免重复发送
+                if step.get('thought') and step.get('thought').strip():
+                    # 创建唯一的思考标识符，避免重复发送相同的思考内容
+                    import hashlib
+                    thought_hash = hashlib.md5(step['thought'].encode('utf-8')).hexdigest()
+                    thought_key = f"thought-{step.get('iteration', 0)}-{thought_hash}"
+                    if thought_key not in processed_thoughts:
+                        # 生成唯一的 eventId，确保每一步都创建新的思考事件
+                        event_id = f"thinking-{thought_counter}-{event_counter}"
+                        event_counter += 1
+                        thought_counter += 1
+                        data = {
+                            "type": "thinking",
+                            "content": step['thought'],
+                            "event_id": event_id,
+                            "display_type": "thinking",
+                            "tool_data": {
+                                "thought": step['thought'],
+                                "display_type": "thinking"
+                            }
                         }
-                    }
-                    yield f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
-                    await asyncio.sleep(0.1)  # 减少延迟，提高响应速度
+                        yield f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
+                        await asyncio.sleep(0.1)  # 减少延迟，提高响应速度
+                        processed_thoughts.add(thought_key)
                 
                 # 处理工具调用
                 for tool_call in step.get('tool_calls', []):
                     tool_call_key = f"tool-{tool_call['id']}"
                     
                     # 发送工具调用开始 - 只处理一次
-                    if tool_call_key not in processed_tool_calls:
+                    tool_start_key = f"start-{tool_call['id']}"
+                    if tool_start_key not in processed_tool_starts:
                         data = {
                             "type": "tool_call",
                             "tool_name": tool_call['name'],
@@ -860,10 +902,11 @@ async def intelligent_search_stream(query: str = Form(...), session_id: str = Fo
                         }
                         yield f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
                         await asyncio.sleep(0.2)  # 增加延迟，确保顺序正确
+                        processed_tool_starts.add(tool_start_key)
                     
                     # 发送工具结果 - 只有当结果存在时
                     if tool_call['result'].get('output') or tool_call['result'].get('error'):
-                        # 根据工具类型设置不同的display_type
+                        # 根据工具类型设置不同的 display_type
                         display_type = "tool_result"
                         tool_data = {
                             "display_type": "tool_result",
@@ -871,7 +914,7 @@ async def intelligent_search_stream(query: str = Form(...), session_id: str = Fo
                             "args": tool_call['args']
                         }
                         
-                        # 为不同工具设置不同的display_type
+                        # 为不同工具设置不同的 display_type
                         if tool_call['name'] == 'paper_search':
                             display_type = "search_results"
                             tool_data = {
@@ -900,6 +943,27 @@ async def intelligent_search_stream(query: str = Form(...), session_id: str = Fo
                         }
                         yield f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
                         await asyncio.sleep(0.2)  # 增加延迟，确保顺序正确
+                        
+                        # 如果有反思内容，也发送反思事件 - 只发送一次
+                        reflection_key = f"reflection-{tool_call['id']}"
+                        if tool_call.get('reflection') and reflection_key not in processed_reflections:
+                            reflection_event_id = f"reflection-{reflection_counter}-{event_counter}"
+                            event_counter += 1
+                            reflection_counter += 1
+                            reflection_data = {
+                                "type": "reflection",
+                                "content": tool_call['reflection'],
+                                "event_id": reflection_event_id,
+                                "display_type": "reflection",
+                                "tool_data": {
+                                    "reflection": tool_call['reflection'],
+                                    "display_type": "reflection"
+                                }
+                            }
+                            yield f"data: {json.dumps(reflection_data, ensure_ascii=False)}\n\n"
+                            await asyncio.sleep(0.1)  # 减少延迟，提高响应速度
+                            processed_reflections.add(reflection_key)
+                        
                         processed_tool_calls.add(tool_call_key)
             
             # 发送最终答案
