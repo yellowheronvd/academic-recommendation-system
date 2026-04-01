@@ -420,6 +420,63 @@
             font-size: 14px;
             line-height: 1.6;
             color: var(--td-text-color-primary);
+            white-space: pre-wrap;
+            word-wrap: break-word;
+        }
+        
+        .tool-call-arguments {
+            margin-bottom: 12px;
+        }
+        
+        .tool-call-arguments pre {
+            white-space: pre-wrap;
+            word-wrap: break-word;
+            margin: 6px 0 0 0;
+            padding: 10px;
+            background: #f8f9fa;
+            border-radius: 6px;
+            font-size: 13px;
+            font-family: 'Monaco', 'Menlo', 'Courier New', monospace;
+            color: #333;
+            line-height: 1.6;
+            border: 1px solid var(--td-component-stroke);
+        }
+        
+        .tool-call-result {
+            margin-top: 8px;
+        }
+        
+        .tool-call-result .detail-output {
+            white-space: pre-wrap;
+            word-wrap: break-word;
+            margin: 6px 0 0 0;
+            padding: 10px;
+            background: #f8f9fa;
+            border-radius: 6px;
+            font-size: 13px;
+            font-family: 'Monaco', 'Menlo', 'Courier New', monospace;
+            color: #333;
+            line-height: 1.6;
+            max-height: 400px;
+            overflow-y: auto;
+            border: 1px solid var(--td-component-stroke);
+        }
+        
+        .tool-call-result .detail-output::-webkit-scrollbar {
+            width: 6px;
+        }
+        
+        .tool-call-result .detail-output::-webkit-scrollbar-track {
+            background: transparent;
+        }
+        
+        .tool-call-result .detail-output::-webkit-scrollbar-thumb {
+            background: #c1c1c1;
+            border-radius: 3px;
+        }
+        
+        .tool-call-result .detail-output::-webkit-scrollbar-thumb:hover {
+            background: #a8a8a8;
         }
         
         .tool-output-wrapper {
@@ -972,12 +1029,15 @@
         function loadConversationHistory() {
             const stored = loadFromStorage(STORAGE_KEYS.CONVERSATIONS);
             if (stored) {
-                conversationHistory = stored;
+                // 确保会话历史按时间倒序排列（最新的在前）
+                conversationHistory = stored.sort((a, b) => b.timestamp - a.timestamp);
             }
         }
         
         // 保存会话历史
         function saveConversationHistory() {
+            // 确保会话历史按时间倒序排列（最新的在前）
+            conversationHistory.sort((a, b) => b.timestamp - a.timestamp);
             saveToStorage(STORAGE_KEYS.CONVERSATIONS, conversationHistory);
         }
         
@@ -985,15 +1045,27 @@
         function loadMessageHistory(sessionId) {
             const stored = loadFromStorage(STORAGE_KEYS.MESSAGES);
             if (stored && stored[sessionId]) {
-                return stored[sessionId];
+                // 确保消息按时间戳排序（最早的在前）
+                const messages = stored[sessionId];
+                return messages.sort((a, b) => a.timestamp - b.timestamp);
             }
             return [];
         }
         
-        // 保存消息历史
+        // 保存消息历史（仅保存会话元数据，具体内容从后端获取）
         function saveMessageHistory(sessionId, messages) {
+            // 不再保存详细的消息内容到本地，只保存会话元数据用于显示会话列表
+            const sessionMeta = {
+                lastUpdated: new Date().getTime(),
+                messageCount: messages.length,
+                lastMessagePreview: messages.length > 0 ? 
+                    (messages[messages.length - 1].content.length > 50 ? 
+                        messages[messages.length - 1].content.substring(0, 50) + '...' : 
+                        messages[messages.length - 1].content) : '新对话'
+            };
+            
             const stored = loadFromStorage(STORAGE_KEYS.MESSAGES) || {};
-            stored[sessionId] = messages;
+            stored[sessionId] = sessionMeta;
             saveToStorage(STORAGE_KEYS.MESSAGES, stored);
         }
         
@@ -1008,8 +1080,6 @@
             search: `<svg class="action-title-icon" viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg"><circle cx="9" cy="9" r="6" stroke="currentColor" stroke-width="1.5"/><path d="M14 14L18 18" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>`,
             chevronDown: `<svg width="16" height="16" viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M5 8L10 13L15 8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
             chevronUp: `<svg width="16" height="16" viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M5 12L10 7L15 12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
-            copy: `<svg width="14" height="14" viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg"><rect x="3" y="3" width="10" height="10" rx="2" stroke="currentColor" stroke-width="1.5"/><path d="M7 7H17C17.5523 7 18 7.44772 18 8V17C18 17.5523 17.5523 18 17 18H8C7.44772 18 7 17.5523 7 17V7Z" stroke="currentColor" stroke-width="1.5"/></svg>`,
-            add: `<svg width="14" height="14" viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M10 4V16M4 10H16" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>`,
             agent: `<svg width="20" height="20" viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M10 2L12.5 7.5L18 8L14 12L15 17.5L10 15L5 17.5L6 12L2 8L7.5 7.5L10 2Z" stroke="#4361ee" stroke-width="1.5" stroke-linejoin="round"/></svg>`
         };
         
@@ -1034,15 +1104,39 @@
         
         // 加载会话消息
         function loadSessionMessages(sessionId) {
-            const messages = loadMessageHistory(sessionId);
-            if (messages.length > 0) {
-                messageList = messages;
-                renderMessageHistory();
-            } else {
-                // 显示欢迎消息
-                messageList = [];
-                showWelcomeMessage();
-            }
+            // 从后端API获取会话消息历史，确保数据一致性
+            fetch(`/intelligent/session/messages/${sessionId}`)
+                .then(response => {
+                    if (!response.ok) {
+                        throw new Error('Network response was not ok');
+                    }
+                    return response.json();
+                })
+                .then(data => {
+                    if (data.messages && data.messages.length > 0) {
+                        messageList = data.messages;
+                        // 确保消息按时间戳排序
+                        messageList.sort((a, b) => a.timestamp - b.timestamp);
+                        renderMessageHistory();
+                    } else {
+                        // 显示欢迎消息
+                        messageList = [];
+                        showWelcomeMessage();
+                    }
+                })
+                .catch(error => {
+                    console.error('Error loading session messages from server:', error);
+                    // 如果API失败，回退到本地存储
+                    const messages = loadMessageHistory(sessionId);
+                    if (messages.length > 0) {
+                        messageList = messages;
+                        messageList.sort((a, b) => a.timestamp - b.timestamp);
+                        renderMessageHistory();
+                    } else {
+                        messageList = [];
+                        showWelcomeMessage();
+                    }
+                });
         }
         
         // 渲染消息历史
@@ -1055,20 +1149,32 @@
                 return;
             }
             
-            messageList.forEach(msg => {
+            // 按时间戳排序消息，确保正确的显示顺序
+            const sortedMessages = [...messageList].sort((a, b) => a.timestamp - b.timestamp);
+            
+            sortedMessages.forEach(msg => {
                 if (msg.role === 'user') {
                     const wrapper = document.createElement('div');
                     wrapper.className = 'user-message-wrapper';
+                    wrapper.dataset.messageId = msg.id || `msg-${Date.now()}-${Math.random()}`;
                     wrapper.innerHTML = `<div class="user-message">${escapeHtml(msg.content)}</div>`;
                     msgList.appendChild(wrapper);
                 } else if (msg.role === 'assistant') {
                     const wrapper = document.createElement('div');
                     wrapper.className = 'assistant-message-wrapper';
-                    // 为历史消息生成唯一的ID，避免与当前活动的消息容器冲突
+                    wrapper.dataset.messageId = msg.id || `msg-${Date.now()}-${Math.random()}`;
+                    
+                    // 为历史消息生成唯一的 ID，避免与当前活动的消息容器冲突
                     let content = msg.content;
-                    // 更精确地移除可能冲突的ID，避免误删内容
-                    content = content.replace(/\s+id="currentAssistantMessage"/g, ''); // 移除特定冲突ID（前面带空格以确保是属性）
-                    content = content.replace(/\s+id="streamingContainer"/g, ''); // 移除特定冲突ID（前面带空格以确保是属性）
+                    // 更精确地移除可能冲突的 ID，避免误删内容
+                    content = content.replace(/\s+id="currentAssistantMessage"/g, ''); // 移除特定冲突 ID（前面带空格以确保是属性）
+                    content = content.replace(/\s+id="streamingContainer"/g, ''); // 移除特定冲突 ID（前面带空格以确保是属性）
+                    content = content.replace(/\s+id="[^"]*?"/g, ''); // 移除所有 ID 属性（更精确的匹配）
+                    
+                    // 移除可能影响渲染的 JavaScript 事件处理器
+                    content = content.replace(/\s+onclick="[^"]*"/g, '');
+                    content = content.replace(/\s+on[a-z]+="[^"]*"/g, '');
+                    
                     wrapper.innerHTML = `
                         <div class="agent-stream-display">
                             <div class="streaming-steps-container">
@@ -1077,6 +1183,21 @@
                         </div>
                     `;
                     msgList.appendChild(wrapper);
+                    
+                    // 解析并渲染步骤数据（如果存在）
+                    const stepsContainer = wrapper.querySelector('.streaming-steps-container');
+                    const stepsDataScript = stepsContainer.querySelector('.steps-data');
+                    if (stepsDataScript) {
+                        try {
+                            const stepsData = JSON.parse(stepsDataScript.textContent);
+                            // 使用现有的函数渲染步骤
+                            renderStepsFromData(stepsContainer, stepsData);
+                            // 移除 JSON 脚本标签
+                            stepsDataScript.remove();
+                        } catch (e) {
+                            console.error('Error parsing steps data:', e);
+                        }
+                    }
                 }
             });
             
@@ -1433,6 +1554,11 @@
             return div.innerHTML;
         }
         
+        // 生成唯一消息ID
+        function generateMessageId() {
+            return 'msg_' + Date.now() + '_' + Math.random().toString(36).substr(2, 9);
+        }
+        
         // 添加用户消息
         function addUserMessage(content) {
             const msgList = document.getElementById('msgList');
@@ -1443,13 +1569,16 @@
                 welcomeMsg.remove();
             }
             
+            const messageId = generateMessageId();
             const wrapper = document.createElement('div');
             wrapper.className = 'user-message-wrapper';
+            wrapper.dataset.messageId = messageId;
             wrapper.innerHTML = `<div class="user-message">${escapeHtml(content)}</div>`;
             msgList.appendChild(wrapper);
             
             // 保存用户消息到历史
             messageList.push({
+                id: messageId,
                 role: 'user',
                 content: content,
                 timestamp: new Date().getTime()
@@ -1463,31 +1592,59 @@
         function addAssistantMessage() {
             const msgList = document.getElementById('msgList');
             
+            const messageId = generateMessageId();
             const wrapper = document.createElement('div');
             wrapper.className = 'assistant-message-wrapper';
-            wrapper.id = 'currentAssistantMessage';
+            wrapper.dataset.messageId = messageId;
+            wrapper.id = `assistantMessage-${messageId}`;
             wrapper.innerHTML = `
                 <div class="agent-stream-display">
-                    <div class="streaming-steps-container" id="streamingContainer"></div>
+                    <div class="streaming-steps-container" id="streamingContainer-${messageId}"></div>
                 </div>
             `;
             msgList.appendChild(wrapper);
             
+            // 添加临时消息记录到消息列表
+            messageList.push({
+                id: messageId,
+                role: 'assistant',
+                content: '',
+                timestamp: new Date().getTime(),
+                isTemporary: true  // 标记为临时消息，在完成时会被替换
+            });
+            
             scrollToBottom();
             
-            return wrapper.querySelector('#streamingContainer');
+            return wrapper.querySelector(`#streamingContainer-${messageId}`);
         }
         
         // 保存工具调用历史
         function saveToolCallHistory(container) {
             // 获取完整的工具调用历史HTML
-            const fullContent = container.closest('.assistant-message-wrapper').innerHTML;
-            // 保存到消息历史
-            messageList.push({
-                role: 'assistant',
-                content: fullContent,
-                timestamp: new Date().getTime()
-            });
+            const assistantWrapper = container.closest('.assistant-message-wrapper');
+            const fullContent = assistantWrapper.innerHTML;
+            const messageId = assistantWrapper.dataset.messageId || generateMessageId();
+            
+            // 查找并替换消息列表中的临时消息
+            const tempIndex = messageList.findIndex(msg => msg.id === messageId && msg.role === 'assistant' && msg.isTemporary);
+            if (tempIndex !== -1) {
+                // 更新临时消息
+                messageList[tempIndex] = {
+                    id: messageId,
+                    role: 'assistant',
+                    content: fullContent,
+                    timestamp: new Date().getTime(),
+                    isTemporary: false
+                };
+            } else {
+                // 添加新消息
+                messageList.push({
+                    id: messageId,
+                    role: 'assistant',
+                    content: fullContent,
+                    timestamp: new Date().getTime()
+                });
+            }
             saveMessageHistory(currentSessionId, messageList);
         }
         
@@ -1666,12 +1823,13 @@
             toolEvent.innerHTML = `
                 <div class="tool-event">
                     <div class="action-card action-pending">
-                        <div class="action-header">
+                        <div class="action-header" onclick="toggleEvent('${eventId}')">
                             <div class="action-title">
                                 ${toolIcon}
                                 <span class="action-name">${displayName}</span>
                                 ${argsSummary ? `<span class="action-summary">${escapeHtml(argsSummary)}</span>` : ''}
                             </div>
+                            <div class="action-show-icon">${icons.chevronDown}</div>
                         </div>
                     </div>
                 </div>
@@ -1980,21 +2138,6 @@
             }
         }
         
-        // 复制答案
-        function copyAnswer(button) {
-            const answerContent = button.closest('.answer-event').querySelector('.answer-content');
-            const text = answerContent.textContent;
-            navigator.clipboard.writeText(text).then(() => {
-                alert('答案已复制到剪贴板');
-            });
-        }
-        
-        // 添加到知识库
-        function addToKnowledgeBase(button) {
-            const answerContent = button.closest('.answer-event').querySelector('.answer-content');
-            const text = answerContent.textContent;
-            alert('功能开发中，敬请期待');
-        }
         
         // 处理表单提交
         function handleSubmit(event) {
@@ -2040,17 +2183,16 @@
         
         // 发送流式请求
         function sendStreamRequest(message, streamingContainer) {
-            const formData = new FormData();
-            formData.append('query', message);
-            formData.append('session_id', currentSessionId);
-            
+            // 使用 fetch API 发送请求，而不是 FormData，因为后端需要的是表单参数
             fetch('/intelligent/search/stream', {
                 method: 'POST',
-                body: formData,
-                credentials: 'include'
+                headers: {
+                    'Content-Type': 'application/x-www-form-urlencoded',
+                },
+                body: `query=${encodeURIComponent(message)}&session_id=${encodeURIComponent(currentSessionId)}`
             }).then(response => {
                 if (!response.ok) {
-                    throw new Error('Network response was not ok');
+                    throw new Error('Network response was not ok: ' + response.status);
                 }
                 
                 const reader = response.body.getReader();
@@ -2126,14 +2268,96 @@
             processEventQueue();
         }
         
-        // 保存完整的AI响应（包括工具调用）
+        // 保存完整的 AI 响应（包括工具调用）
         function saveAIResponse(content) {
+            const messageId = generateMessageId();
             messageList.push({
+                id: messageId,
                 role: 'assistant',
                 content: content,
                 timestamp: new Date().getTime()
             });
             saveMessageHistory(currentSessionId, messageList);
+        }
+        
+        // 从步骤数据渲染历史消息（按正确顺序：思考 → 工具调用 → 反思 → 最终回答）
+        function renderStepsFromData(container, stepsData) {
+            if (!stepsData || !Array.isArray(stepsData)) return;
+            
+            // 按 iteration 和 timestamp 排序，确保正确的执行顺序
+            const sortedSteps = [...stepsData].sort((a, b) => {
+                if (a.iteration !== b.iteration) {
+                    return a.iteration - b.iteration;
+                }
+                return (a.timestamp || 0) - (b.timestamp || 0);
+            });
+            
+            // 按顺序渲染每个步骤
+            sortedSteps.forEach((step, index) => {
+                const baseEventId = `hist-${Date.now()}-${index}`;
+                
+                // 根据 type 渲染不同类型的步骤
+                switch (step.type) {
+                    case 'thought':
+                        // 思考步骤
+                        if (step.content) {
+                            addThinkingStep(container, step.content, baseEventId);
+                        }
+                        break;
+                        
+                    case 'tool_call':
+                        // 工具调用步骤
+                        const toolEventId = baseEventId;
+                        addToolStep(container, step.name, step.args, toolEventId);
+                        
+                        // 添加工具结果（样式与实时显示时保持一致）
+                        if (step.result) {
+                            setTimeout(() => {
+                                const eventElement = document.getElementById(`event-${toolEventId}`);
+                                if (eventElement) {
+                                    const actionCard = eventElement.querySelector('.action-card');
+                                    if (actionCard) {
+                                        actionCard.classList.remove('action-pending');
+                                        actionCard.classList.add('action-executing');
+                                    }
+                                    
+                                    // 添加详情部分，使用与实时显示一致的样式
+                                    const header = eventElement.querySelector('.action-header');
+                                    if (header && !eventElement.querySelector('.action-details')) {
+                                        const detailsHtml = `
+                                            <div class="action-details" style="display: block;">
+                                                <div class="tool-call-arguments">
+                                                    <strong style="color: #6b7280; font-size: 13px;">参数:</strong>
+                                                    <pre>${escapeHtml(JSON.stringify(step.args, null, 2))}</pre>
+                                                </div>
+                                                <div class="tool-call-result">
+                                                    <strong style="color: #6b7280; font-size: 13px;">结果:</strong>
+                                                    <div class="detail-output">${escapeHtml(step.result)}</div>
+                                                </div>
+                                            </div>
+                                        `;
+                                        header.insertAdjacentHTML('afterend', detailsHtml);
+                                    }
+                                }
+                            }, 100);
+                        }
+                        break;
+                        
+                    case 'reflection':
+                        // 反思步骤
+                        if (step.content) {
+                            addReflectionStep(container, step.content, baseEventId);
+                        }
+                        break;
+                        
+                    case 'final_answer':
+                        // 最终回答步骤
+                        if (step.content) {
+                            addAnswer(container, step.content);
+                        }
+                        break;
+                }
+            });
         }
         
         // 处理事件队列，确保事件按顺序处理
@@ -2178,55 +2402,38 @@
                     break;
                     
                 case 'complete':
-                    hideLoading();
-                    isReplying = false;
-                    document.getElementById('sendButton').disabled = false;
-                    // 保存完整的工具调用历史
-                    const assistantMessage = document.getElementById('currentAssistantMessage');
-                    if (assistantMessage) {
-                        let fullContent = assistantMessage.innerHTML;
-                        // 移除可能冲突的ID，确保保存的内容不会在重新渲染时造成冲突
-                        fullContent = fullContent.replace(/\s+id="[^"]*?"/g, ''); // 移除所有ID属性（更精确的匹配）
-                        fullContent = fullContent.replace(/currentAssistantMessage/g, 'assistant-message'); // 替换特定ID引用
-                        // 保存到消息历史
-                        messageList.push({
-                            role: 'assistant',
-                            content: fullContent,
-                            timestamp: new Date().getTime()
-                        });
-                        saveMessageHistory(currentSessionId, messageList);
+                    {
+                        hideLoading();
+                        isReplying = false;
+                        document.getElementById('sendButton').disabled = false;
+                        // 消息完成后，不需要重新加载整个会话历史
+                        // 因为我们已经在实时更新当前消息，只需确保当前消息完成即可
                     }
                     break;
                     
                 case 'stop':
-                    hideLoading();
-                    isReplying = false;
-                    // 保存已经生成的内容
-                    const stoppedAssistantMessage = document.getElementById('currentAssistantMessage');
-                    if (stoppedAssistantMessage) {
-                        let fullContent = stoppedAssistantMessage.innerHTML;
-                        // 移除可能冲突的ID，确保保存的内容不会在重新渲染时造成冲突
-                        fullContent = fullContent.replace(/\s+id="[^"]*?"/g, ''); // 移除所有ID属性（更精确的匹配）
-                        fullContent = fullContent.replace(/currentAssistantMessage/g, 'assistant-message'); // 替换特定ID引用
-                        // 保存到消息历史
-                        messageList.push({
-                            role: 'assistant',
-                            content: fullContent,
-                            timestamp: new Date().getTime()
-                        });
-                        saveMessageHistory(currentSessionId, messageList);
+                    {
+                        hideLoading();
+                        isReplying = false;
+                        // 消息停止后，不需要重新加载整个会话历史
+                        // 因为我们已经在实时更新当前消息，只需确保当前消息停止即可
                     }
                     break;
                     
                 case 'error':
-                    hideLoading();
-                    isReplying = false;
-                    document.getElementById('sendButton').disabled = false;
-                    
-                    const errorMessage = document.createElement('div');
-                    errorMessage.className = 'error-message';
-                    errorMessage.textContent = `错误：${data.message}`;
-                    streamingContainer.appendChild(errorMessage);
+                    {
+                        hideLoading();
+                        isReplying = false;
+                        document.getElementById('sendButton').disabled = false;
+                        
+                        const errorMessage = document.createElement('div');
+                        errorMessage.className = 'error-message';
+                        errorMessage.textContent = `错误：${data.message}`;
+                        streamingContainer.appendChild(errorMessage);
+                        
+                        // 错误发生后，不需要重新加载整个会话历史
+                        // 因为我们已经在实时更新当前消息，只需确保显示错误即可
+                    }
                     break;
             }
             

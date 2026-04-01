@@ -759,14 +759,31 @@ async def new_chat(session_id: str = Cookie(None)):
 @app.post("/intelligent/search/stream")
 async def intelligent_search_stream(query: str = Form(...), session_id: str = Form(...)):
     """处理智能代理的流式搜索请求"""
-    # 确保session_id存在
+    import os
+    import json
+    
+    # 确保 session_id 存在
     if not session_id:
         session_id = str(uuid.uuid4())
     
-    # 确保session_id在sessions中存在
+    # 确保 session_id 在 sessions 中存在
     if session_id not in sessions:
+        # 创建新的 SessionData
         sessions[session_id] = SessionData()
         sessions[session_id].thread_id = str(uuid.uuid4())
+        
+        # 尝试从文件加载历史会话
+        session_file_path = os.path.join("storage", "sessions", f"{session_id}.json")
+        if os.path.exists(session_file_path):
+            try:
+                with open(session_file_path, 'r', encoding='utf-8') as f:
+                    session_data_from_file = json.load(f)
+                    # 恢复对话历史
+                    history = session_data_from_file.get("messages", session_data_from_file.get("conversation_history", []))
+                    sessions[session_id].conversation_history = history
+                    print(f"Loaded {len(history)} messages from session file")
+            except Exception as e:
+                print(f"Failed to load session from file: {e}")
     
     session_data = sessions[session_id]
     
@@ -790,29 +807,99 @@ async def intelligent_search_stream(query: str = Form(...), session_id: str = Fo
             state = None
             
             def run_agent():
-                nonlocal state
-                try:
-                    # 使用会话中的对话历史作为上下文
-                    llm_context = session_data.conversation_history
-                    state = engine.execute(query, llm_context=llm_context, callback=callback)
-                except Exception as e:
-                    print(f"Agent execution error: {e}")
-                    import traceback
-                    traceback.print_exc()  # 打印完整错误堆栈
-                finally:
-                    # 执行完成后发送 None 作为结束信号
-                    if not session_data.interrupted:
-                        event_queue.put_nowait(None)
-                        # 将本次对话添加到历史中
-                        if state and state.get('final_answer'):
-                            # 添加用户查询和AI回答到对话历史
-                            session_data.conversation_history.append({"role": "user", "content": query})
-                            session_data.conversation_history.append({"role": "assistant", "content": state['final_answer']})
+                        nonlocal state
+                        # 在执行前先将用户查询添加到对话历史中，确保上下文完整
+                        session_data.conversation_history.append({"role": "user", "content": query})
+                        try:
+                            # 使用会话中的对话历史作为上下文
+                            llm_context = session_data.conversation_history
+                            state = engine.execute(query, llm_context=llm_context, callback=callback)
+                        except Exception as e:
+                            print(f"Agent execution error: {e}")
+                            import traceback
+                            traceback.print_exc()  # 打印完整错误堆栈
+                        finally:
+                            # 执行完成后发送 None 作为结束信号
+                            if not session_data.interrupted:
+                                event_queue.put_nowait(None)
+                                
+                                # 构建简洁的助手响应数据
+                                assistant_message = {
+                                    "role": "assistant",
+                                    "content": "",  # 始终保存最终回答
+                                    "steps": []  # 所有步骤（思考、工具调用、反思）
+                                }
+                                
+                                # 从 state 中提取响应信息
+                                if state and state.get('final_answer'):
+                                    final_answer = state['final_answer']
+                                    # 始终保存最终回答，因为它是必要的
+                                    assistant_message["content"] = final_answer
+                                    
+                                    # 提取所有步骤，按正确的顺序：思考 → 工具调用 → 反思
+                                    if state.get('round_steps'):
+                                        for step in state['round_steps']:
+                                            # 1. 如果有思考，先添加思考步骤
+                                            if step.get('thought'):
+                                                assistant_message["steps"].append({
+                                                    "type": "thought",
+                                                    "content": step['thought'],
+                                                    "iteration": step.get('iteration', 0),
+                                                    "timestamp": step.get('timestamp')
+                                                })
+                                            
+                                            # 2. 如果有工具调用，为每个工具调用创建独立的步骤
+                                            if step.get('tool_calls'):
+                                                for tc in step['tool_calls']:
+                                                    # 工具调用步骤
+                                                    assistant_message["steps"].append({
+                                                        "type": "tool_call",
+                                                        "name": tc.get('name', 'Unknown'),
+                                                        "args": tc.get('args', {}),
+                                                        "result": tc.get('result', {}).get('output', ''),
+                                                        "iteration": step.get('iteration', 0),
+                                                        "timestamp": step.get('timestamp')
+                                                    })
+                                                    
+                                                    # 如果有反思，添加反思步骤
+                                                    if tc.get('reflection'):
+                                                        assistant_message["steps"].append({
+                                                            "type": "reflection",
+                                                            "content": tc['reflection'],
+                                                            "iteration": step.get('iteration', 0),
+                                                            "timestamp": step.get('timestamp')
+                                                        })
+                                else:
+                                    assistant_message["content"] = "抱歉，未能生成有效的回答。"
+                                
+                                # 添加到对话历史
+                                session_data.conversation_history.append(assistant_message)
+                                
+                                # 将完整的会话历史保存到文件
+                                import json
+                                import os
+                                session_file_path = os.path.join("storage", "sessions", f"{session_id}.json")
+                                
+                                # 准备要保存的数据（简化结构）
+                                session_data_to_save = {
+                                    "session_id": session_id,
+                                    "updated_at": str(datetime.now()),  # 只保存更新时间
+                                    "messages": session_data.conversation_history  # 简化字段名
+                                }
+                                
+                                try:
+                                    # 确保目录存在
+                                    os.makedirs(os.path.dirname(session_file_path), exist_ok=True)
+                                    
+                                    # 保存到文件
+                                    with open(session_file_path, 'w', encoding='utf-8') as f:
+                                        json.dump(session_data_to_save, f, ensure_ascii=False, indent=2)
+                                except Exception as file_error:
+                                    print(f"Failed to save session to file: {file_error}")
                         
                         # 记录状态到日志文件，便于追踪问题
                         import json
                         import os
-                        from datetime import datetime
                         
                         log_entry = {
                             "timestamp": datetime.now().isoformat(),
@@ -1078,6 +1165,359 @@ async def submit_feedback(
             {"success": False, "message": f"保存反馈失败: {str(e)}"},
             status_code=500
         )
+
+@app.get("/intelligent/session/messages/{session_id}")
+async def get_session_messages(session_id: str):
+    """获取会话的完整消息历史"""
+    import time
+    import json
+    import os
+    
+    # 尝试从文件加载会话历史
+    session_file_path = os.path.join("storage", "sessions", f"{session_id}.json")
+    if os.path.exists(session_file_path):
+        try:
+            with open(session_file_path, 'r', encoding='utf-8') as f:
+                session_data = json.load(f)
+                
+                # 处理从文件加载的对话历史（支持新旧两种格式）
+                messages = []
+                history = session_data.get("messages", session_data.get("conversation_history", []))
+                for i, msg in enumerate(history):
+                    message_obj = {
+                        "id": f"msg_{session_id}_{i}_{int(time.time())}",
+                        "role": msg["role"],
+                        "content": msg.get("content", ""),  # 可能没有 content 字段
+                        "timestamp": int(time.time() * 1000)  # 当前时间戳
+                    }
+                    # 如果是助手消息，需要构建完整的 HTML 格式，包含思考、工具调用等
+                    if msg["role"] == "assistant":
+                        # 支持新旧两种格式，统一转换为前端可以渲染的数据结构
+                        steps_data = []
+                        
+                        if "steps" in msg:
+                            # 新格式：steps 是扁平化的数组，每个元素有 type 字段
+                            for step in msg.get("steps", []):
+                                step_info = {
+                                    "type": step.get("type"),
+                                    "iteration": step.get("iteration", 0),
+                                    "timestamp": step.get("timestamp")
+                                }
+                                
+                                # 根据 type 处理不同类型的步骤
+                                if step.get("type") == "thought":
+                                    step_info["content"] = step.get("content", "")
+                                elif step.get("type") == "tool_call":
+                                    step_info["name"] = step.get("name", "Unknown")
+                                    step_info["args"] = step.get("args", {})
+                                    step_info["result"] = step.get("result", "")
+                                elif step.get("type") == "reflection":
+                                    step_info["content"] = step.get("content", "")
+                                
+                                steps_data.append(step_info)
+                            
+                            # 构建包含步骤数据的 HTML，前端会解析并渲染
+                            content_html = build_assistant_response_with_steps(msg.get("content", ""), steps_data)
+                        elif isinstance(msg.get("full_response"), dict):
+                            # 旧格式：使用 full_response 字段
+                            content_html = build_assistant_response_html(msg["full_response"])
+                        else:
+                            # 简单的文本响应
+                            content_html = f'<div class="answer-event"><div class="answer-content">{msg["content"]}</div></div>'
+                        message_obj["content"] = content_html
+                    messages.append(message_obj)
+                return {"messages": messages, "sessionId": session_id}
+        except Exception as e:
+            print(f"Error loading session from file: {e}")
+            import traceback
+            traceback.print_exc()
+    
+    # 如果文件不存在或加载失败，回退到内存中的历史
+    if session_id in sessions:
+        session_data = sessions[session_id]
+        # 将后端的对话历史转换为前端需要的格式
+        messages = []
+        for i, msg in enumerate(session_data.conversation_history):
+            message_obj = {
+                "id": f"msg_{session_id}_{i}_{int(time.time())}",
+                "role": msg["role"],
+                "content": msg.get("content", ""),  # 可能没有 content 字段
+                "timestamp": int(time.time() * 1000)  # 当前时间戳
+            }
+            # 如果是助手消息，需要构建完整的 HTML 格式，包含思考、工具调用等
+            if msg["role"] == "assistant":
+                # 支持新旧两种格式
+                if "steps" in msg:
+                    # 新格式
+                    # 如果没有 content 字段，从 steps 中提取 final_answer
+                    final_answer = msg.get("content", "")
+                    if not final_answer and msg.get("steps"):
+                        # 尝试从最后一个步骤中获取
+                        last_step = msg["steps"][-1]
+                        if last_step.get("reflection"):
+                            final_answer = last_step["reflection"]
+                    
+                    response_data = {
+                        "thinking_steps": [],
+                        "tool_calls": [],
+                        "reflections": [],
+                        "final_answer": final_answer
+                    }
+                    
+                    for step in msg.get("steps", []):
+                        if step.get("thought"):
+                            response_data["thinking_steps"].append({
+                                "content": step["thought"],
+                                "iteration": step.get("iteration", 0),
+                                "timestamp": step.get("timestamp")
+                            })
+                        
+                        if step.get("tool_calls"):
+                            for tc in step["tool_calls"]:
+                                response_data["tool_calls"].append({
+                                    "name": tc.get("name", "Unknown"),
+                                    "arguments": tc.get("args", {}),
+                                    "result": tc.get("result", ""),
+                                    "timestamp": step.get("timestamp")
+                                })
+                        
+                        if step.get("reflection"):
+                            response_data["reflections"].append({
+                                "content": step["reflection"],
+                                "timestamp": step.get("timestamp")
+                            })
+                    
+                    content_html = build_assistant_response_html(response_data)
+                elif isinstance(msg.get("full_response"), dict):
+                    # 旧格式
+                    content_html = build_assistant_response_html(msg["full_response"])
+                else:
+                    # 简单的文本响应
+                    content_html = f'<div class="answer-event"><div class="answer-content">{msg["content"]}</div></div>'
+                message_obj["content"] = content_html
+            messages.append(message_obj)
+        return {"messages": messages, "sessionId": session_id}
+    else:
+        return {"messages": [], "sessionId": session_id}
+
+
+def build_assistant_response_html(response_data):
+    """构建助手响应的完整HTML，包含思考、工具调用、反思等"""
+    html_parts = ['<div class="agent-stream-display">', '<div class="streaming-steps-container">']
+    
+    # 添加思考步骤
+    thinking_steps = response_data.get("thinking_steps", [])
+    if thinking_steps:
+        for step in thinking_steps:
+            content = step.get("content", "") if isinstance(step, dict) else str(step)
+            summary = content[:50] if len(content) > 50 else content
+            html_parts.append(f'''
+                <div class="event-item">
+                    <div class="tool-event">
+                        <div class="action-card action-pending">
+                            <div class="action-header">
+                                <div class="action-title">
+                                    <svg class="action-title-icon" viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M10 17.5C14.1421 17.5 17.5 14.1421 17.5 10C17.5 5.85786 14.1421 2.5 10 2.5C5.85786 2.5 2.5 5.85786 2.5 10C2.5 14.1421 5.85786 17.5 10 17.5Z" stroke="#3b82f6" stroke-width="1.5"/><path d="M10 13C11.6569 13 13 11.6569 13 10C13 8.34315 11.6569 7 10 7C8.34315 7 7 8.34315 7 10C7 11.6569 8.34315 13 10 13Z" stroke="#3b82f6" stroke-width="1.5"/><path d="M10 5V5.01" stroke="#3b82f6" stroke-width="1.5" stroke-linecap="round"/></svg>
+                                    <span class="action-name">思考</span>
+                                    <span class="action-summary">{escape_html(summary)}...</span>
+                                </div>
+                                <div class="action-show-icon">▼</div>
+                            </div>
+                            <div class="action-details" style="display: block;">
+                                <div class="thinking-detail-content">{escape_html(content)}</div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            ''')
+    
+    # 添加工具调用步骤
+    tool_calls = response_data.get("tool_calls", [])
+    if tool_calls:
+        for tool_call in tool_calls:
+            name = tool_call.get("name", "工具调用") if isinstance(tool_call, dict) else "工具调用"
+            arguments = tool_call.get("arguments", {}) if isinstance(tool_call, dict) else {}
+            result = tool_call.get("result", "") if isinstance(tool_call, dict) else str(tool_call)
+            args_str = str(arguments)
+            args_summary = args_str[:50] if len(args_str) > 50 else args_str
+            
+            html_parts.append(f'''
+                <div class="event-item">
+                    <div class="tool-event">
+                        <div class="action-card action-executing">
+                            <div class="action-header">
+                                <div class="action-title">
+                                    <svg class="action-title-icon" viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M12.5 7.5L11.871 5.20204C11.7647 4.81683 11.4718 4.52388 11.0866 4.41759C10.7014 4.3113 10.2832 4.40095 10.0001 4.65837L7.50006 6.87503L5.00006 4.65837C4.71694 4.40095 4.29878 4.3113 3.91357 4.41759C3.52836 4.52388 3.23541 4.81683 3.12912 5.20204L2.50006 7.5L4.65831 10L2.50006 12.5L3.12912 14.798C3.23541 15.1832 3.52836 15.4761 3.91357 15.5824C4.29878 15.6887 4.71694 15.5991 5.00006 15.3416L7.50006 13.125L10.0001 15.3416C10.2832 15.5991 10.7014 15.6887 11.0866 15.5824C11.4718 15.4761 11.7647 15.1832 11.871 14.798L12.5 12.5L10.3417 10L12.5 7.5Z" stroke="#10b981" stroke-width="1.5"/><path d="M15.5 2.5L17.5 4.5M17.5 4.5L15.5 6.5M17.5 4.5H13" stroke="#10b981" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                                    <span class="action-name">{name}</span>
+                                    <span class="action-summary">{escape_html(args_summary)}...</span>
+                                </div>
+                                <div class="action-show-icon">▼</div>
+                            </div>
+                            <div class="action-details" style="display: block;">
+                                <div class="tool-call-arguments">
+                                    <strong>参数:</strong> {escape_html(args_str)}
+                                </div>
+                                <div class="tool-call-result">
+                                    <strong>结果:</strong> {escape_html(result)}
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            ''')
+    
+    # 添加反思步骤
+    reflections = response_data.get("reflections", [])
+    if reflections:
+        for reflection in reflections:
+            content = reflection.get("content", "") if isinstance(reflection, dict) else str(reflection)
+            summary = content[:50] if len(content) > 50 else content
+            html_parts.append(f'''
+                <div class="event-item">
+                    <div class="tool-event">
+                        <div class="action-card reflection">
+                            <div class="action-header">
+                                <div class="action-title">
+                                    <svg class="action-title-icon" viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M10 17.5C14.1421 17.5 17.5 14.1421 17.5 10C17.5 5.85786 14.1421 2.5 10 2.5C5.85786 2.5 2.5 5.85786 2.5 10C2.5 14.1421 5.85786 17.5 10 17.5Z" stroke="#f59e0b" stroke-width="1.5"/><path d="M10 13C11.6569 13 13 11.6569 13 10C13 8.34315 11.6569 7 10 7C8.34315 7 7 8.34315 7 10C7 11.6569 8.34315 13 10 13Z" stroke="#f59e0b" stroke-width="1.5"/><path d="M10 5V5.01" stroke="#f59e0b" stroke-width="1.5" stroke-linecap="round"/></svg>
+                                    <span class="action-name">反思</span>
+                                    <span class="action-summary">{escape_html(summary)}...</span>
+                                </div>
+                                <div class="action-show-icon">▼</div>
+                            </div>
+                            <div class="action-details" style="display: block;">
+                                <div class="thinking-detail-content">{escape_html(content)}</div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            ''')
+    
+    # 添加最终答案
+    final_answer = response_data.get("final_answer", "")
+    if final_answer:
+        html_parts.append(f'''
+            <div class="event-item">
+                <div class="answer-event">
+                    <div class="answer-content">
+                        {convert_markdown_to_html(final_answer)}
+                    </div>
+                    <div class="answer-actions">
+                        <button class="copy-btn" onclick="copyAnswer(this)">复制</button>
+                        <button class="add-kb-btn" onclick="addToKnowledgeBase(this)">加入知识库</button>
+                    </div>
+                </div>
+            </div>
+        ''')
+    
+    html_parts.append('</div>')
+    html_parts.append('</div>')
+    
+    return "".join(html_parts)
+
+
+def build_assistant_response_with_steps(final_answer, steps_data):
+    """构建助手响应的 HTML，包含步骤数据供前端渲染"""
+    # 将步骤数据编码为 JSON，嵌入到 HTML 中
+    # 前端会解析这个 JSON 并使用 addThinkingStep、addToolStep 等函数渲染
+    import json
+    
+    html_parts = ['<div class="agent-stream-display">', '<div class="streaming-steps-container">']
+    
+    # 添加步骤数据的 JSON，前端会解析并渲染
+    # 将最终回答作为最后一个步骤添加到 steps_data 中
+    if steps_data:
+        # 如果有最终回答，添加到步骤数组的末尾
+        if final_answer:
+            steps_data.append({
+                "type": "final_answer",
+                "content": final_answer
+            })
+        
+        steps_json = json.dumps(steps_data, ensure_ascii=False)
+        html_parts.append(f'<script type="application/json" class="steps-data">{steps_json}</script>')
+    elif final_answer:
+        # 如果没有步骤但有最终回答，创建一个只包含最终回答的步骤数组
+        steps_json = json.dumps([{
+            "type": "final_answer",
+            "content": final_answer
+        }], ensure_ascii=False)
+        html_parts.append(f'<script type="application/json" class="steps-data">{steps_json}</script>')
+    
+    # 不再直接添加最终回答的 HTML，而是通过前端 JavaScript 渲染
+    # 这样可以确保正确的显示顺序
+    
+    html_parts.append('</div>')
+    html_parts.append('</div>')
+    
+    return "".join(html_parts)
+
+
+def escape_html(text):
+    """转义HTML特殊字符"""
+    if not isinstance(text, str):
+        text = str(text)
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;").replace("'", "&#x27;")
+
+
+def convert_markdown_to_html(md_text):
+    """将Markdown转换为HTML"""
+    import re
+    
+    if not isinstance(md_text, str):
+        md_text = str(md_text)
+    
+    # 转义HTML特殊字符
+    md_text = escape_html(md_text)
+    
+    # 处理粗体 **text** -> <strong>text</strong>
+    md_text = re.sub(r'\*\*(.*?)\*\*', r'<strong>\1</strong>', md_text)
+    
+    # 处理斜体 *text* -> <em>text</em>
+    md_text = re.sub(r'\*(.*?)\*', r'<em>\1</em>', md_text)
+    
+    # 处理标题
+    md_text = re.sub(r'^### (.*?)(\n|$)', r'<h3>\1</h3>\2', md_text, flags=re.MULTILINE)
+    md_text = re.sub(r'^## (.*?)(\n|$)', r'<h2>\1</h2>\2', md_text, flags=re.MULTILINE)
+    md_text = re.sub(r'^# (.*?)(\n|$)', r'<h1>\1</h1>\2', md_text, flags=re.MULTILINE)
+    
+    # 处理链接 [text](url) -> <a href="url">text</a>
+    md_text = re.sub(r'\[([^\]]+)\]\(([^)]+)\)', r'<a href="\2" target="_blank">\1</a>', md_text)
+    
+    # 处理代码块
+    lines = md_text.split('\n')
+    result_lines = []
+    in_code_block = False
+    code_block_lines = []
+    
+    for line in lines:
+        if line.strip().startswith('```'):
+            if not in_code_block:
+                in_code_block = True
+                code_block_lines = []
+            else:
+                # 结束代码块
+                result_lines.append('<pre><code>')
+                result_lines.extend(code_block_lines)
+                result_lines.append('</code></pre>')
+                in_code_block = False
+                code_block_lines = []
+        elif in_code_block:
+            code_block_lines.append(line)
+        else:
+            result_lines.append(line)
+    
+    md_text = '\n'.join(result_lines)
+    
+    # 处理列表项
+    md_text = re.sub(r'^\s*-\s+(.*?)(\n|$)', r'<li>\1</li>\2', md_text, flags=re.MULTILINE)
+    md_text = re.sub(r'(<li>.*?</li>(\n|$))+', r'<ul>\1</ul>', md_text, flags=re.DOTALL)
+    
+    # 处理换行
+    md_text = md_text.replace('\n\n', '<br><br>')
+    md_text = md_text.replace('\n', '<br>')
+    
+    return md_text
+
 
 if __name__ == "__main__":
     import uvicorn
