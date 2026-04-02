@@ -2310,7 +2310,7 @@
                         const toolEventId = baseEventId;
                         addToolStep(container, step.name, step.args, toolEventId);
                         
-                        // 添加工具结果（样式与实时显示时保持一致）
+                        // 添加工具结果（默认收起，只显示结果）
                         if (step.result) {
                             setTimeout(() => {
                                 const eventElement = document.getElementById(`event-${toolEventId}`);
@@ -2321,17 +2321,12 @@
                                         actionCard.classList.add('action-executing');
                                     }
                                     
-                                    // 添加详情部分，使用与实时显示一致的样式
+                                    // 添加详情部分，默认隐藏
                                     const header = eventElement.querySelector('.action-header');
                                     if (header && !eventElement.querySelector('.action-details')) {
                                         const detailsHtml = `
-                                            <div class="action-details" style="display: block;">
-                                                <div class="tool-call-arguments">
-                                                    <strong style="color: #6b7280; font-size: 13px;">参数:</strong>
-                                                    <pre>${escapeHtml(JSON.stringify(step.args, null, 2))}</pre>
-                                                </div>
+                                            <div class="action-details" style="display: none;">
                                                 <div class="tool-call-result">
-                                                    <strong style="color: #6b7280; font-size: 13px;">结果:</strong>
                                                     <div class="detail-output">${escapeHtml(step.result)}</div>
                                                 </div>
                                             </div>

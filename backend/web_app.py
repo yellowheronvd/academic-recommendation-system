@@ -23,7 +23,7 @@ except ImportError:
 from agent import app as langgraph_app
 
 # 导入智能代理引擎
-from intelligent_agent import create_agent_engine
+from intelligent_agent import create_agent_engine, create_async_agent_engine
 
 def serialize_state(state):
     """将状态转换为可JSON序列化的格式"""
@@ -789,138 +789,162 @@ async def intelligent_search_stream(query: str = Form(...), session_id: str = Fo
     
     async def generate_stream():
         try:
-            # 创建智能代理引擎
-            engine = create_agent_engine()
+            # 创建异步智能代理引擎
+            engine = await create_async_agent_engine()
             
             # 创建一个队列来处理实时事件
             event_queue = asyncio.Queue()
             
-            def callback(step):
-                """同步回调函数，将步骤添加到队列"""
+            async def callback(step):
+                """异步回调函数，将步骤添加到队列"""
                 # 检查是否被中断
                 if session_data.interrupted:
                     return
-                event_queue.put_nowait(step)
+                await event_queue.put(step)
             
-            # 启动智能代理执行（非阻塞）
-            import threading
+            # 启动异步智能代理执行
             state = None
             
-            def run_agent():
-                        nonlocal state
-                        # 在执行前先将用户查询添加到对话历史中，确保上下文完整
-                        session_data.conversation_history.append({"role": "user", "content": query})
-                        try:
-                            # 使用会话中的对话历史作为上下文
-                            llm_context = session_data.conversation_history
-                            state = engine.execute(query, llm_context=llm_context, callback=callback)
-                        except Exception as e:
-                            print(f"Agent execution error: {e}")
-                            import traceback
-                            traceback.print_exc()  # 打印完整错误堆栈
-                        finally:
-                            # 执行完成后发送 None 作为结束信号
-                            if not session_data.interrupted:
-                                event_queue.put_nowait(None)
-                                
-                                # 构建简洁的助手响应数据
-                                assistant_message = {
-                                    "role": "assistant",
-                                    "content": "",  # 始终保存最终回答
-                                    "steps": []  # 所有步骤（思考、工具调用、反思）
-                                }
-                                
-                                # 从 state 中提取响应信息
-                                if state and state.get('final_answer'):
-                                    final_answer = state['final_answer']
-                                    # 始终保存最终回答，因为它是必要的
-                                    assistant_message["content"] = final_answer
-                                    
-                                    # 提取所有步骤，按正确的顺序：思考 → 工具调用 → 反思
-                                    if state.get('round_steps'):
-                                        for step in state['round_steps']:
-                                            # 1. 如果有思考，先添加思考步骤
-                                            if step.get('thought'):
-                                                assistant_message["steps"].append({
-                                                    "type": "thought",
-                                                    "content": step['thought'],
-                                                    "iteration": step.get('iteration', 0),
-                                                    "timestamp": step.get('timestamp')
-                                                })
-                                            
-                                            # 2. 如果有工具调用，为每个工具调用创建独立的步骤
-                                            if step.get('tool_calls'):
-                                                for tc in step['tool_calls']:
-                                                    # 工具调用步骤
-                                                    assistant_message["steps"].append({
-                                                        "type": "tool_call",
-                                                        "name": tc.get('name', 'Unknown'),
-                                                        "args": tc.get('args', {}),
-                                                        "result": tc.get('result', {}).get('output', ''),
-                                                        "iteration": step.get('iteration', 0),
-                                                        "timestamp": step.get('timestamp')
-                                                    })
-                                                    
-                                                    # 如果有反思，添加反思步骤
-                                                    if tc.get('reflection'):
-                                                        assistant_message["steps"].append({
-                                                            "type": "reflection",
-                                                            "content": tc['reflection'],
-                                                            "iteration": step.get('iteration', 0),
-                                                            "timestamp": step.get('timestamp')
-                                                        })
-                                else:
-                                    assistant_message["content"] = "抱歉，未能生成有效的回答。"
-                                
-                                # 添加到对话历史
-                                session_data.conversation_history.append(assistant_message)
-                                
-                                # 将完整的会话历史保存到文件
-                                import json
-                                import os
-                                session_file_path = os.path.join("storage", "sessions", f"{session_id}.json")
-                                
-                                # 准备要保存的数据（简化结构）
-                                session_data_to_save = {
-                                    "session_id": session_id,
-                                    "updated_at": str(datetime.now()),  # 只保存更新时间
-                                    "messages": session_data.conversation_history  # 简化字段名
-                                }
-                                
-                                try:
-                                    # 确保目录存在
-                                    os.makedirs(os.path.dirname(session_file_path), exist_ok=True)
-                                    
-                                    # 保存到文件
-                                    with open(session_file_path, 'w', encoding='utf-8') as f:
-                                        json.dump(session_data_to_save, f, ensure_ascii=False, indent=2)
-                                except Exception as file_error:
-                                    print(f"Failed to save session to file: {file_error}")
-                        
-                        # 记录状态到日志文件，便于追踪问题
-                        import json
-                        import os
-                        
-                        log_entry = {
-                            "timestamp": datetime.now().isoformat(),
-                            "session_id": session_id,
-                            "query": query,
-                            "state": state,
-                            "conversation_history_length": len(session_data.conversation_history) if session_data.conversation_history else 0
+            # 在后台任务中运行智能代理
+            async def run_agent():
+                nonlocal state
+                try:
+                    # 在执行前先将用户查询添加到对话历史中，确保上下文完整
+                    session_data.conversation_history.append({"role": "user", "content": query})
+                    
+                    # 使用会话中的对话历史作为上下文
+                    llm_context = session_data.conversation_history
+                    state = await engine.execute(query, llm_context=llm_context, callback=callback)
+                except Exception as e:
+                    print(f"Agent execution error: {e}")
+                    import traceback
+                    traceback.print_exc()  # 打印完整错误堆栈
+                    # 设置一个错误状态，便于后续处理
+                    state = {
+                        'final_answer': f"系统错误：{str(e)}",
+                        'is_complete': True,
+                        'round_steps': [],
+                        'error': str(e)
+                    }
+                finally:
+                    # 执行完成后发送 None 作为结束信号
+                    if not session_data.interrupted:
+                        await event_queue.put(None)
+                    
+                    # 无论是否中断，都保存已生成的结果
+                    if state:
+                        # 构建简洁的助手响应数据
+                        assistant_message = {
+                            "role": "assistant",
+                            "content": "",  # 始终保存最终回答
+                            "steps": []  # 所有步骤（思考、工具调用、反思）
                         }
                         
-                        # 将状态信息写入日志文件
-                        log_file_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "agent_execution_log.jsonl")
+                        # 从 state 中提取响应信息
+                        if state.get('final_answer'):
+                            final_answer = state['final_answer']
+                            # 始终保存最终回答，因为它是必要的
+                            assistant_message["content"] = final_answer
+                        else:
+                            # 输出详细的调试信息
+                            print(f"[ERROR] state is None or final_answer is empty")
+                            print(f"state: {state}")
+                            if state:
+                                print(f"state keys: {state.keys()}")
+                                print(f"state.is_complete: {state.get('is_complete')}")
+                                print(f"state.round_steps: {len(state.get('round_steps', []))}")
+                            assistant_message["content"] = "抱歉，未能生成有效的回答。"
+                            
+                        # 提取所有步骤，按正确的顺序：思考 → 工具调用 → 反思
+                        if state.get('round_steps'):
+                            for step in state['round_steps']:
+                                # 1. 如果有思考，先添加思考步骤
+                                if step.get('thought'):
+                                    assistant_message["steps"].append({
+                                        "type": "thought",
+                                        "content": step['thought'],
+                                        "iteration": step.get('iteration', 0),
+                                        "timestamp": step.get('timestamp')
+                                    })
+                                
+                                # 2. 如果有工具调用，为每个工具调用创建独立的步骤
+                                if step.get('tool_calls'):
+                                    for tc in step['tool_calls']:
+                                        # 工具调用步骤
+                                        assistant_message["steps"].append({
+                                            "type": "tool_call",
+                                            "name": tc.get('name', 'Unknown'),
+                                            "args": tc.get('args', {}),
+                                            "result": tc.get('result', {}).get('output', ''),
+                                            "iteration": step.get('iteration', 0),
+                                            "timestamp": step.get('timestamp')
+                                        })
+                                        
+                                        # 如果有反思，添加反思步骤
+                                        if tc.get('reflection'):
+                                            assistant_message["steps"].append({
+                                                "type": "reflection",
+                                                "content": tc['reflection'],
+                                                "iteration": step.get('iteration', 0),
+                                                "timestamp": step.get('timestamp')
+                                            })
+                        
+                        # 添加到对话历史
+                        session_data.conversation_history.append(assistant_message)
+                        
+                        # 将完整的会话历史保存到文件
+                        import json
+                        import os
+                        session_file_path = os.path.join("storage", "sessions", f"{session_id}.json")
+                        
+                        # 准备要保存的数据（简化结构）
+                        session_data_to_save = {
+                            "session_id": session_id,
+                            "updated_at": str(datetime.now()),  # 只保存更新时间
+                            "messages": session_data.conversation_history  # 简化字段名
+                        }
+                        
                         try:
-                            with open(log_file_path, "a", encoding="utf-8") as f:
-                                f.write(json.dumps(log_entry, ensure_ascii=False, default=str) + "\n")
-                        except Exception as log_error:
-                            print(f"Failed to write to log file: {log_error}")
+                            # 确保目录存在
+                            os.makedirs(os.path.dirname(session_file_path), exist_ok=True)
+                            
+                            # 保存到文件
+                            with open(session_file_path, 'w', encoding='utf-8') as f:
+                                json.dump(session_data_to_save, f, ensure_ascii=False, indent=2)
+                        except Exception as file_error:
+                            print(f"Failed to save session to file: {file_error}")
+                
+                # 记录状态到日志文件，便于追踪问题
+                import json
+                import os
+                
+                log_entry = {
+                    "timestamp": datetime.now().isoformat(),
+                    "session_id": session_id,
+                    "query": query,
+                    "state": state,
+                    "conversation_history_length": len(session_data.conversation_history) if session_data.conversation_history else 0
+                }
+                
+                # 将状态信息写入日志文件
+                log_file_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "agent_execution_log.jsonl")
+                try:
+                    with open(log_file_path, "a", encoding="utf-8") as f:
+                        f.write(json.dumps(log_entry, ensure_ascii=False, default=str) + "\n")
+                except Exception as log_error:
+                    print(f"Failed to write to log file: {log_error}")
             
-            # 在后台线程中执行智能代理
-            thread = threading.Thread(target=run_agent)
-            thread.daemon = True
-            thread.start()
+            # 创建后台任务
+            task = asyncio.create_task(run_agent())
+            
+            # 用于跟踪已处理的步骤和工具调用
+            processed_tool_calls = set()
+            processed_tool_starts = set()  # 跟踪已发送的工具调用开始事件
+            processed_reflections = set()
+            processed_thoughts = set()  # 跟踪已发送的思考事件
+            event_counter = 0
+            thought_counter = 0
+            reflection_counter = 0
             
             # 用于跟踪已处理的步骤和工具调用
             processed_tool_calls = set()
@@ -1052,6 +1076,9 @@ async def intelligent_search_stream(query: str = Form(...), session_id: str = Fo
                             processed_reflections.add(reflection_key)
                         
                         processed_tool_calls.add(tool_call_key)
+            
+            # 等待后台任务完成
+            await task
             
             # 发送最终答案
             if state and state.get('final_answer') and not session_data.interrupted:

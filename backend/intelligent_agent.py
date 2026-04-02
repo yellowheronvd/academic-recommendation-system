@@ -5,9 +5,9 @@ from langgraph.graph.message import add_messages
 import os
 from langgraph.graph import StateGraph, END
 from langgraph.types import interrupt, Command
-from langsmith import traceable
 from langgraph.checkpoint.memory import MemorySaver
 from dotenv import load_dotenv
+import asyncio
 import time
 import datetime
 import json
@@ -250,11 +250,19 @@ class AgentEngine:
         ]
         
         if llm_context:
-            for msg in llm_context:
-                if msg.get('role') == 'user':
-                    messages.append(HumanMessage(content=msg.get('content', '')))
-                elif msg.get('role') == 'assistant':
-                    messages.append(AIMessage(content=msg.get('content', '')))
+            # 注意：llm_context 的最后一条是当前提问（已在上面添加），所以只遍历前面的历史对话
+            history_count = len(llm_context) - 1 if len(llm_context) > 0 else 0
+            
+            if history_count > 0:
+                # 添加历史对话说明
+                messages.append(HumanMessage(content=f"\n[以下是历史对话记录，共 {history_count} 条]\n"))
+                
+                # 遍历历史对话（排除最后一条，因为最后一条是当前提问）
+                for msg in llm_context[:-1]:
+                    if msg.get('role') == 'user':
+                        messages.append(HumanMessage(content=msg.get('content', '')))
+                    elif msg.get('role') == 'assistant':
+                        messages.append(AIMessage(content=msg.get('content', '')))
         
         return messages
     
@@ -273,7 +281,7 @@ class AgentEngine:
             })
         return tools
     
-    def execute(self, query: str, llm_context: List[Dict[str, Any]] = None, callback=None) -> AgentState:
+    async def execute(self, query: str, llm_context: List[Dict[str, Any]] = None, callback=None) -> AgentState:
         """执行智能体"""
         # 初始化状态
         state = AgentState(
@@ -298,11 +306,11 @@ class AgentEngine:
         tools = self.build_tools_for_llm()
         
         # 执行推理循环
-        state = self.execute_loop(state, query, messages, tools, callback)
+        state = await self.execute_loop(state, query, messages, tools, callback)
         
         return state
     
-    def execute_loop(self, state: AgentState, query: str, messages: List[Dict[str, Any]], tools: List[Dict[str, Any]], callback=None) -> AgentState:
+    async def execute_loop(self, state: AgentState, query: str, messages: List[Dict[str, Any]], tools: List[Dict[str, Any]], callback=None) -> AgentState:
         """执行推理循环"""
         start_time = time.time()
         
@@ -310,7 +318,7 @@ class AgentEngine:
             round_start = time.time()
             
             # 1. Think: 调用LLM生成思考和工具调用
-            response = self.call_llm(messages, tools)
+            response = await self.call_llm(messages, tools)
             
             # 创建推理步骤
             step = {
@@ -322,7 +330,10 @@ class AgentEngine:
             
             # 立即调用回调，发送思考步骤（即使thought为空也要触发，以便处理后续的工具调用）
             if callback:
-                callback(step.copy())
+                if asyncio.iscoroutinefunction(callback):
+                    await callback(step.copy())
+                else:
+                    callback(step.copy())
             
             # 2. 检查是否完成
             if response.get('finish_reason') == 'stop' and not response.get('tool_calls'):
@@ -374,11 +385,14 @@ class AgentEngine:
                     
                     # 调用回调，发送工具调用开始信息
                     if callback:
-                        callback(step.copy())
+                        if asyncio.iscoroutinefunction(callback):
+                            await callback(step.copy())
+                        else:
+                            callback(step.copy())
                     
                     # 执行工具
                     tool_start = time.time()
-                    result = self.tool_registry.execute_tool(tool_name, args)
+                    result = await self.tool_registry.execute_tool(tool_name, args)
                     tool_duration = int((time.time() - tool_start) * 1000)
                     
                     # 更新工具调用信息
@@ -387,12 +401,15 @@ class AgentEngine:
                     
                     # 可选：执行反思
                     if self.config.get('reflection_enabled', False):
-                        reflection = self.generate_reflection(tool_name, result.get('output', ''))
+                        reflection = await self.generate_reflection(tool_name, result.get('output', ''))
                         tool_call_info['reflection'] = reflection
                     
                     # 调用回调，发送工具调用结果信息
                     if callback:
-                        callback(step.copy())
+                        if asyncio.iscoroutinefunction(callback):
+                            await callback(step.copy())
+                        else:
+                            callback(step.copy())
             
             # 5. Observe: 将工具结果添加到消息历史
             messages = self.append_tool_results(messages, step)
@@ -402,16 +419,19 @@ class AgentEngine:
             
             # 调用回调，发送完整步骤信息
             if callback:
-                callback(step)
+                if asyncio.iscoroutinefunction(callback):
+                    await callback(step)
+                else:
+                    callback(step)
         
         # 如果达到最大迭代次数仍未完成，生成最终答案
         if not state['is_complete']:
-            state['final_answer'] = self.generate_final_answer(query, state)
+            state['final_answer'] = await self.generate_final_answer(query, state)
             state['is_complete'] = True
         
         return state
     
-    def call_llm(self, messages: List[Dict[str, Any]], tools: List[Dict[str, Any]]) -> Dict[str, Any]:
+    async def call_llm(self, messages: List[Dict[str, Any]], tools: List[Dict[str, Any]]) -> Dict[str, Any]:
         """调用LLM"""
         try:
             # 安全地获取消息内容
@@ -431,7 +451,8 @@ class AgentEngine:
                 elif isinstance(last_msg, dict) and 'content' in last_msg:
                     last_msg_content = last_msg['content']
             
-            response = self.chat_model.invoke(
+            # 使用异步方式调用LLM
+            response = await self.chat_model.ainvoke(
                 messages,
                 tools=tools,
                 tool_choice="auto",
@@ -532,7 +553,7 @@ class AgentEngine:
         
         return messages
     
-    def generate_reflection(self, tool_name: str, result: str) -> str:
+    async def generate_reflection(self, tool_name: str, result: str) -> str:
         """生成反思"""
         reflection_prompt = f"""
 请简洁评估工具调用结果并决定下一步行动：
@@ -548,16 +569,16 @@ class AgentEngine:
 
 请用中文简洁分析，并明确下一步行动。
 """
-        
+
         try:
-            response = self.chat_model.invoke([
+            response = await self.chat_model.ainvoke([
                 HumanMessage(content=reflection_prompt)
             ])
             return response.content
         except Exception:
             return ""
     
-    def generate_final_answer(self, query: str, state: AgentState) -> str:
+    async def generate_final_answer(self, query: str, state: AgentState) -> str:
         """生成最终答案"""
         # 构建上下文
         context = f"User query: {query}\n\n"
@@ -594,7 +615,7 @@ class AgentEngine:
 """
         
         try:
-            response = self.chat_model.invoke([
+            response = await self.chat_model.ainvoke([
                 HumanMessage(content=context + final_prompt)
             ])
             return response.content
@@ -667,7 +688,7 @@ class ToolRegistry:
         """获取函数定义"""
         return list(self.tools.values())
     
-    def execute_tool(self, tool_name: str, args: Dict[str, Any]) -> Dict[str, Any]:
+    async def execute_tool(self, tool_name: str, args: Dict[str, Any]) -> Dict[str, Any]:
         """执行工具"""
         if tool_name in self.tools:
             try:
@@ -792,6 +813,22 @@ def create_agent_engine():
     
     return AgentEngine(config, llm, tool_registry)
 
+# 创建异步智能体引擎
+async def create_async_agent_engine():
+    """创建异步智能体引擎"""
+    config = AgentConfig(
+        max_iterations=5,
+        temperature=0.0,
+        thinking=True,
+        web_search_enabled=False,
+        reflection_enabled=True
+    )
+    
+    llm = initialize_llm()
+    tool_registry = ToolRegistry()
+    
+    return AgentEngine(config, llm, tool_registry)
+
 def real_time_output_callback(step_data):
     """实时输出回调函数"""
     # 检查是否包含完整的工具调用结果（有结果输出），避免重复输出中间步骤
@@ -819,15 +856,21 @@ def real_time_output_callback(step_data):
 
 # 测试智能体引擎
 if __name__ == "__main__":
-    engine = create_agent_engine()
-    query = "相控阵雷达"
+    import asyncio
     
-    print(f"Query: {query}")
-    print("=" * 80)
+    async def test_agent():
+        engine = await create_async_agent_engine()
+        query = "相控阵雷达"
+        
+        print(f"Query: {query}")
+        print("=" * 80)
+        
+        # 使用回调函数实现实时输出
+        state = await engine.execute(query, callback=real_time_output_callback)
+        
+        print("\nFinal Answer:")
+        print("=" * 80)
+        print(state['final_answer'])
     
-    # 使用回调函数实现实时输出
-    state = engine.execute(query, callback=real_time_output_callback)
-    
-    print("\nFinal Answer:")
-    print("=" * 80)
-    print(state['final_answer'])
+    # 运行异步测试
+    asyncio.run(test_agent())
