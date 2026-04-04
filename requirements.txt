@@ -1,0 +1,19 @@
+# Web框架
+fastapi
+uvicorn
+
+# 数据库
+sqlite3
+
+# AI相关
+langgraph   
+langchain
+openai
+
+# 数据处理
+numpy
+pandas
+
+# 其他
+jinja2
+python-multipart

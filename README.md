@@ -37,10 +37,15 @@ graph TD
 
 ## 示例
 
-![检索的过程中会实时显示搜索进度](backend/html_templates/示例-搜索中.png)
+![检索的过程中会实时显示搜索进度](backend/html_templates/示例-检索中.png)
+![检索的过程会阶段性展示结果](backend/html_templates/示例-阶段性结果.png)
 ![检索完成](backend/html_templates/示例-领域检索结果.png)
 ![重名的学者会提供所有匹配的结果](backend/html_templates/示例-重名学者检索.png)
 ![学工号检索结果](backend/html_templates/示例-学工号检索.png)
+![智能推理界面](backend/html_templates/示例-智能推理.png)
+![智能推理的过程会展示工具调用结果和反思过程](backend/html_templates/示例-智能推理过程.png)
+![智能推理会基于检索的内容生成一个学术报告](backend/html_templates/示例-智能推理结果.png)
+![智能推理可以进行连续的对话](backend/html_templates/示例-智能推理连续对话.png)
 
 ## 功能说明
 
@@ -108,6 +113,10 @@ cd academic-recommendation-system
 ```
 
 2. **安装依赖**
+
+```bash
+pip install -r requirements.txt
+```
 
 3. **配置数据库**
 
@@ -199,12 +208,23 @@ class AgentEngine:
     """智能推理引擎"""
     
     def execute(self, query: str, llm_context: List[Dict[str, Any]] = None, callback=None) -> AgentState:
+        """
+        执行智能体推理流程，通过多步思考和工具调用深度分析学术数据
+        
+        参数:
+            query: str - 用户输入
+            llm_context: List[Dict[str, Any]] - 上下文信息，默认为None
+            callback: function - 回调函数，用于实时返回推理过程，默认为None
+        
+        返回:
+            AgentState - 包含推理结果和过程的状态对象
+        """
         # 执行智能体推理流程，通过多步思考和工具调用深度分析学术数据
 ```
 
 ## 数据结构
 
-### 论文数据
+### 1. 论文数据
 
 | 字段名 | 类型 | 描述 |
 |--------|------|------|
@@ -216,7 +236,7 @@ class AgentEngine:
 | conference | 字符串 | 发表会议/期刊名称 |
 | year | 字符串 | 发表年份 |
 
-### 学者数据
+### 2. 学者数据
 
 | 字段名 | 类型 | 描述 |
 |--------|------|------|
@@ -226,7 +246,7 @@ class AgentEngine:
 | paper_count | 整数 | 发表论文数量 |
 | llm_explain | 文本 | 基于LLM的学者介绍 |
 
-### 学者-论文链接数据
+### 3. 学者-论文链接数据
 
 | 字段名 | 类型 | 描述 |
 |--------|------|------|
