@@ -46,6 +46,18 @@ class AgentConfig(TypedDict):
     thinking: bool  # 是否启用思考
     web_search_enabled: bool  # 是否启用网页搜索
     reflection_enabled: bool  # 是否启用反思
+    memory_recent_messages: int
+    memory_compress_after_messages: int
+    memory_max_context_chars: int
+    memory_summary_chars: int
+
+class ConversationMemory(TypedDict, total=False):
+    """Rolling long-term memory for one conversation."""
+    summary: str
+    summarized_count: int
+    fidelity: str
+    updated_at: str
+    summary_version: int
 
 class AgentEngine:
     """智能推理引擎"""
@@ -242,28 +254,187 @@ class AgentEngine:
         
         return prompt
     
-    def build_messages(self, system_prompt: str, query: str, llm_context: List[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
-        """构建消息列表"""
-        messages = [
-            SystemMessage(content=system_prompt),
-            HumanMessage(content=query)
-        ]
-        
-        if llm_context:
-            # 注意：llm_context 的最后一条是当前提问（已在上面添加），所以只遍历前面的历史对话
-            history_count = len(llm_context) - 1 if len(llm_context) > 0 else 0
-            
-            if history_count > 0:
-                # 添加历史对话说明
-                messages.append(HumanMessage(content=f"\n[以下是历史对话记录，共 {history_count} 条]\n"))
-                
-                # 遍历历史对话（排除最后一条，因为最后一条是当前提问）
-                for msg in llm_context[:-1]:
-                    if msg.get('role') == 'user':
-                        messages.append(HumanMessage(content=msg.get('content', '')))
-                    elif msg.get('role') == 'assistant':
-                        messages.append(AIMessage(content=msg.get('content', '')))
-        
+    def _get_memory_int(self, key: str, default: int) -> int:
+        try:
+            return int(self.config.get(key, default) or default)
+        except Exception:
+            return default
+
+    def _message_role(self, msg: Dict[str, Any]) -> str:
+        role = str(msg.get('role') or '').strip().lower()
+        if role in {'user', 'human'}:
+            return 'user'
+        if role in {'assistant', 'ai'}:
+            return 'assistant'
+        return role
+
+    def _message_content(self, msg: Dict[str, Any]) -> str:
+        content = msg.get('content', '')
+        if content is None:
+            content = ''
+        if not isinstance(content, str):
+            content = str(content)
+        return content.strip()
+
+    def _normalize_history(self, llm_context: Optional[List[Dict[str, Any]]]) -> List[Dict[str, str]]:
+        normalized = []
+        for msg in llm_context or []:
+            if not isinstance(msg, dict):
+                continue
+            role = self._message_role(msg)
+            content = self._message_content(msg)
+            if role in {'user', 'assistant'} and content:
+                normalized.append({'role': role, 'content': content})
+        return normalized
+
+    def _estimate_messages_chars(self, messages: List[Dict[str, str]]) -> int:
+        return sum(len(msg.get('content', '')) for msg in messages)
+
+    def _trim_text(self, text: str, limit: int) -> str:
+        text = (text or '').strip()
+        if len(text) <= limit:
+            return text
+        return text[:max(0, limit - 20)].rstrip() + "\n[trimmed]"
+
+    def _history_without_current_query(self, history: List[Dict[str, str]], query: str) -> List[Dict[str, str]]:
+        if history and history[-1]['role'] == 'user' and history[-1]['content'].strip() == query.strip():
+            return history[:-1]
+        return history
+
+    def _memory_fidelity(self, total_chars: int, pending_chars: int, pending_count: int) -> str:
+        max_context_chars = self._get_memory_int('memory_max_context_chars', 12000)
+        compress_after = self._get_memory_int('memory_compress_after_messages', 10)
+        if total_chars > max_context_chars * 2 or pending_chars > max_context_chars or pending_count >= compress_after * 3:
+            return 'low'
+        if total_chars > max_context_chars or pending_chars > max_context_chars // 2 or pending_count >= compress_after * 2:
+            return 'medium'
+        return 'high'
+
+    def _summary_char_budget(self, fidelity: str) -> int:
+        base = self._get_memory_int('memory_summary_chars', 2200)
+        if fidelity == 'low':
+            return max(600, base // 2)
+        if fidelity == 'medium':
+            return max(900, int(base * 0.75))
+        return base
+
+    def _format_messages_for_summary(self, messages: List[Dict[str, str]], limit: int = 16000) -> str:
+        lines = []
+        for index, msg in enumerate(messages, start=1):
+            role = 'User' if msg['role'] == 'user' else 'Assistant'
+            lines.append(f"{index}. {role}: {msg['content']}")
+        return self._trim_text("\n".join(lines), limit)
+
+    def _fallback_summary(self, existing_summary: str, pending_messages: List[Dict[str, str]], budget: int) -> str:
+        parts = []
+        if existing_summary:
+            parts.append(existing_summary)
+        parts.append("Recent durable conversation facts:")
+        for msg in pending_messages[-8:]:
+            role = 'User' if msg['role'] == 'user' else 'Assistant'
+            parts.append(f"- {role}: {self._trim_text(msg['content'], 300)}")
+        return self._trim_text("\n".join(parts), budget)
+
+    async def compact_memory(
+        self,
+        llm_context: Optional[List[Dict[str, Any]]],
+        memory: Optional[Dict[str, Any]] = None
+    ) -> ConversationMemory:
+        """Periodically fold older dialogue into a rolling high-level summary."""
+        history = self._normalize_history(llm_context)
+        memory_state: ConversationMemory = dict(memory or {})
+        recent_count = self._get_memory_int('memory_recent_messages', 8)
+        compress_after = self._get_memory_int('memory_compress_after_messages', 10)
+        max_context_chars = self._get_memory_int('memory_max_context_chars', 12000)
+
+        summarized_count = min(int(memory_state.get('summarized_count', 0) or 0), len(history))
+        cutoff = max(0, len(history) - recent_count)
+        if cutoff <= summarized_count:
+            memory_state['summarized_count'] = summarized_count
+            return memory_state
+
+        pending_messages = history[summarized_count:cutoff]
+        total_chars = self._estimate_messages_chars(history)
+        pending_chars = self._estimate_messages_chars(pending_messages)
+        if len(pending_messages) < compress_after and total_chars <= max_context_chars:
+            memory_state['summarized_count'] = summarized_count
+            return memory_state
+
+        fidelity = self._memory_fidelity(total_chars, pending_chars, len(pending_messages))
+        budget = self._summary_char_budget(fidelity)
+        existing_summary = str(memory_state.get('summary') or '').strip()
+        pending_text = self._format_messages_for_summary(pending_messages)
+
+        prompt = f"""
+You are maintaining long-term memory for an academic recommendation assistant.
+
+Goal:
+- Merge the existing memory with the new older dialogue.
+- Keep durable facts only: user goals, research interests, preferred language/style,
+  constraints, clarified meanings, selected or rejected scholars/topics, unresolved questions,
+  and important conclusions already given.
+- Do not preserve casual filler, transient tool traces, or full step-by-step reasoning.
+- Use Chinese when possible, but preserve exact scholar names, IDs, paper titles, and English terms.
+- Fidelity mode is {fidelity}; target no more than {budget} Chinese characters.
+
+Existing memory:
+{existing_summary or "(none)"}
+
+New older dialogue to compress:
+{pending_text}
+
+Return the updated memory summary only.
+"""
+
+        try:
+            response = await self.chat_model.ainvoke([HumanMessage(content=prompt)])
+            summary = self._trim_text(str(response.content or '').strip(), budget)
+        except Exception:
+            summary = self._fallback_summary(existing_summary, pending_messages, budget)
+        if not summary:
+            summary = self._fallback_summary(existing_summary, pending_messages, budget)
+
+        memory_state.update({
+            'summary': summary,
+            'summarized_count': cutoff,
+            'fidelity': fidelity,
+            'updated_at': datetime.datetime.now().isoformat(),
+            'summary_version': int(memory_state.get('summary_version', 0) or 0) + 1
+        })
+        return memory_state
+
+    def build_messages(
+        self,
+        system_prompt: str,
+        query: str,
+        llm_context: List[Dict[str, Any]] = None,
+        memory: Optional[Dict[str, Any]] = None
+    ) -> List[Dict[str, Any]]:
+        """Build bounded LLM context from long-term summary, recent window, and current query."""
+        history = self._normalize_history(llm_context)
+        history_context = self._history_without_current_query(history, query)
+        recent_count = self._get_memory_int('memory_recent_messages', 8)
+        recent_messages = history_context[-recent_count:]
+        memory_summary = str((memory or {}).get('summary') or '').strip()
+
+        messages = [SystemMessage(content=system_prompt)]
+
+        if memory_summary:
+            messages.append(SystemMessage(content=(
+                "Long-term conversation memory follows. It is a compressed summary of older turns. "
+                "Use it for continuity, but let the recent window and the current user query override it.\n\n"
+                f"{memory_summary}"
+            )))
+
+        if recent_messages:
+            messages.append(SystemMessage(content=f"Recent conversation window ({len(recent_messages)} messages):"))
+            for msg in recent_messages:
+                if msg['role'] == 'user':
+                    messages.append(HumanMessage(content=msg['content']))
+                else:
+                    messages.append(AIMessage(content=msg['content']))
+
+        messages.append(HumanMessage(content=query))
         return messages
     
     def build_tools_for_llm(self) -> List[Dict[str, Any]]:
@@ -281,7 +452,13 @@ class AgentEngine:
             })
         return tools
     
-    async def execute(self, query: str, llm_context: List[Dict[str, Any]] = None, callback=None) -> AgentState:
+    async def execute(
+        self,
+        query: str,
+        llm_context: List[Dict[str, Any]] = None,
+        memory: Optional[Dict[str, Any]] = None,
+        callback=None
+    ) -> AgentState:
         """执行智能体"""
         # 初始化状态
         state = AgentState(
@@ -292,7 +469,8 @@ class AgentEngine:
             final_answer=None,
             conversation={
                 "messages": [],
-                "progress": None
+                "progress": None,
+                "memory": memory or {}
             }
         )
         
@@ -300,7 +478,7 @@ class AgentEngine:
         system_prompt = self.build_system_prompt(query)
         
         # 构建消息
-        messages = self.build_messages(system_prompt, query, llm_context)
+        messages = self.build_messages(system_prompt, query, llm_context, memory=memory)
         
         # 构建工具
         tools = self.build_tools_for_llm()
@@ -805,7 +983,11 @@ def create_agent_engine():
         temperature=0.0,
         thinking=True,
         web_search_enabled=False,
-        reflection_enabled=True
+        reflection_enabled=True,
+        memory_recent_messages=8,
+        memory_compress_after_messages=10,
+        memory_max_context_chars=12000,
+        memory_summary_chars=2200
     )
     
     llm = initialize_llm()
@@ -821,7 +1003,11 @@ async def create_async_agent_engine():
         temperature=0.0,
         thinking=True,
         web_search_enabled=False,
-        reflection_enabled=True
+        reflection_enabled=True,
+        memory_recent_messages=8,
+        memory_compress_after_messages=10,
+        memory_max_context_chars=12000,
+        memory_summary_chars=2200
     )
     
     llm = initialize_llm()

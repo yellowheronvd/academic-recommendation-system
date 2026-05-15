@@ -102,6 +102,13 @@ class SessionData:
         self.thread_id = None  # 用于存储每个会话的thread ID
         self.current_node = None  # 用于存储当前节点
         self.conversation_history = []  # 用于存储对话历史
+        self.memory = {
+            "summary": "",
+            "summarized_count": 0,
+            "fidelity": "high",
+            "updated_at": None,
+            "summary_version": 0
+        }
         # 记录上次发送的 SSE 内容，防止重复发送
         self.last_sent = {
             "message": None,
@@ -781,6 +788,7 @@ async def intelligent_search_stream(query: str = Form(...), session_id: str = Fo
                     # 恢复对话历史
                     history = session_data_from_file.get("messages", session_data_from_file.get("conversation_history", []))
                     sessions[session_id].conversation_history = history
+                    sessions[session_id].memory = session_data_from_file.get("memory", sessions[session_id].memory)
                     print(f"Loaded {len(history)} messages from session file")
             except Exception as e:
                 print(f"Failed to load session from file: {e}")
@@ -812,9 +820,20 @@ async def intelligent_search_stream(query: str = Form(...), session_id: str = Fo
                     # 在执行前先将用户查询添加到对话历史中，确保上下文完整
                     session_data.conversation_history.append({"role": "user", "content": query})
                     
+                    # Compress older turns before building the model context.
+                    session_data.memory = await engine.compact_memory(
+                        session_data.conversation_history,
+                        session_data.memory
+                    )
+                    
                     # 使用会话中的对话历史作为上下文
                     llm_context = session_data.conversation_history
-                    state = await engine.execute(query, llm_context=llm_context, callback=callback)
+                    state = await engine.execute(
+                        query,
+                        llm_context=llm_context,
+                        memory=session_data.memory,
+                        callback=callback
+                    )
                 except Exception as e:
                     print(f"Agent execution error: {e}")
                     import traceback
@@ -891,6 +910,10 @@ async def intelligent_search_stream(query: str = Form(...), session_id: str = Fo
                         
                         # 添加到对话历史
                         session_data.conversation_history.append(assistant_message)
+                        session_data.memory = await engine.compact_memory(
+                            session_data.conversation_history,
+                            session_data.memory
+                        )
                         
                         # 将完整的会话历史保存到文件
                         import json
@@ -901,7 +924,8 @@ async def intelligent_search_stream(query: str = Form(...), session_id: str = Fo
                         session_data_to_save = {
                             "session_id": session_id,
                             "updated_at": str(datetime.now()),  # 只保存更新时间
-                            "messages": session_data.conversation_history  # 简化字段名
+                            "messages": session_data.conversation_history,  # 简化字段名
+                            "memory": session_data.memory
                         }
                         
                         try:
@@ -923,7 +947,8 @@ async def intelligent_search_stream(query: str = Form(...), session_id: str = Fo
                     "session_id": session_id,
                     "query": query,
                     "state": state,
-                    "conversation_history_length": len(session_data.conversation_history) if session_data.conversation_history else 0
+                    "conversation_history_length": len(session_data.conversation_history) if session_data.conversation_history else 0,
+                    "memory": session_data.memory
                 }
                 
                 # 将状态信息写入日志文件
