@@ -21,3 +21,4 @@ storage
 # Added by setup script
 .env
 config.json
+.vscode
