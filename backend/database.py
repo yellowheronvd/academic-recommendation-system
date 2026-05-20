@@ -10,9 +10,11 @@ from dotenv import load_dotenv
 
 try:
     import psycopg
+    from pgvector import Vector
     from pgvector.psycopg import register_vector
 except ModuleNotFoundError:
     psycopg = None
+    Vector = None
     register_vector = None
 
 
@@ -88,6 +90,14 @@ def cosine_similarity_score(distance: Optional[float]) -> float:
     if distance is None:
         return 0.0
     return max(0.0, min(1.0, 1.0 - float(distance)))
+
+
+def to_pgvector(vector_value):
+    """Wrap Python/numpy vectors so psycopg binds them as pgvector, not float arrays."""
+    _require_postgres_dependencies()
+    if isinstance(vector_value, Vector):
+        return vector_value
+    return Vector(vector_value)
 
 
 def initialize_schema(conn: "psycopg.Connection") -> None:

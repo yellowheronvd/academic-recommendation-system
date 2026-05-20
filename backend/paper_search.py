@@ -1,12 +1,13 @@
 import time
 from typing import List, Optional, Tuple
 
-from database import db_connection
+from database import db_connection, to_pgvector
 from embedding import get_embedding
 
 
 def _search_papers(db, query_vector: List[float], top_k: int) -> List[Tuple]:
     """Search papers with pgvector cosine distance and keep the legacy tuple shape."""
+    query_vector = to_pgvector(query_vector)
     with db.cursor() as cur:
         cur.execute(
             """

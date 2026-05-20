@@ -1,13 +1,14 @@
 import time
 from typing import List, Optional, Tuple
 
-from database import db_connection
+from database import db_connection, to_pgvector
 from embedding import get_embedding
 from query_expand import query_expand
 
 
 def _search_papers(db, query_vector: List[float], top_k: int) -> List[Tuple]:
     """Search papers and return the legacy academic_paper_search tuple shape."""
+    query_vector = to_pgvector(query_vector)
     with db.cursor() as cur:
         cur.execute(
             """
