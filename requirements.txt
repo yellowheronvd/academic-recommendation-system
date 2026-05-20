@@ -3,7 +3,9 @@ fastapi
 uvicorn
 
 # 数据库
-sqlite3
+psycopg[binary]
+pgvector
+sqlite-vec
 
 # AI相关
 langgraph   
@@ -17,3 +19,4 @@ pandas
 # 其他
 jinja2
 python-multipart
+python-dotenv

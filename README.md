@@ -67,7 +67,7 @@ graph TD
 ### 技术栈
 
 - **后端**：Python、FastAPI、LangGraph
-- **数据库**：SQLite（使用sqlite-vec扩展支持向量搜索）
+- **数据库**：PostgreSQL（使用pgvector扩展支持向量搜索）
 - **前端**：HTML、JavaScript、Jinja2模板
 - **AI技术**：嵌入模型（Embedding）、大语言模型（LLM）
 
@@ -89,7 +89,7 @@ academic-recommendation-system/
 │   ├── query_expand.py                    # 查询扩展
 │   ├── web_app.py                         # Web应用
 │   └── run.bat                            # 运行脚本
-├── sqlite-vec/           # SQLite向量搜索扩展
+├── embedded_data/        # 本地向量/FAISS离线文件（可选）
 ├── .gitignore
 ├── README.md
 └── README.en.md
@@ -100,7 +100,7 @@ academic-recommendation-system/
 ### 环境要求
 
 - Python 3.8+
-- SQLite 3.35+
+- PostgreSQL 14+（需安装 pgvector 扩展）
 - 相关Python依赖包
 
 ### 安装步骤
@@ -120,8 +120,25 @@ pip install -r requirements.txt
 
 3. **配置数据库**
 
-- 确保SQLite数据库文件位于`backend/data/papers.db`
-- 如需重新构建数据库，请运行相关数据处理脚本
+- 在 `.env` 中配置 PostgreSQL 连接串：
+
+```bash
+DATABASE_URL=postgresql://academic_app:AcademicApp_2026!@localhost:5432/academic_recommendation
+```
+
+- 初始化 PostgreSQL/pgvector schema：
+
+```bash
+python backend/init_postgres_schema.py
+```
+
+- 如果要从现有 SQLite 数据库迁移历史数据：
+
+```bash
+python backend/migrate_sqlite_to_postgres.py --sqlite backend/data/papers.db --reset --batch-size 1000
+```
+
+- 如需从 Excel 重新构建数据库，请运行相关数据处理脚本；新数据会写入 PostgreSQL 和 pgvector 向量表。
 
 4. **启动应用**
 
@@ -158,8 +175,8 @@ python web_app.py
 
 ```python
 def paper_search(
-    db_path: str,                  # SQLite数据库路径
-    query_vector: List[float],     # 查询向量
+    db_path: str,                  # 兼容旧参数；现在作为DATABASE_URL覆盖值
+    query: str,                    # 查询文本
     top_k: int = 5,                # 返回结果数量
     test_mode: bool = True         # 测试模式
 ) -> List[Tuple]:
@@ -170,7 +187,7 @@ def paper_search(
 
 ```python
 def author_search(
-    db_path: str,                  # SQLite数据库路径
+    db_path: str,                  # 兼容旧参数；现在作为DATABASE_URL覆盖值
     scholar_id: str,               # 学者ID
     top_k: int = 5,                # 返回结果数量
     test_mode: bool = True         # 测试模式
@@ -182,7 +199,7 @@ def author_search(
 
 ```python
 def search_author_by_name(
-    db_path: str,                  # SQLite数据库路径
+    db_path: str,                  # 兼容旧参数；现在作为DATABASE_URL覆盖值
     author_name: str,              # 学者姓名
     top_k: int = 5,                # 返回结果数量
     test_mode: bool = True         # 测试模式
@@ -194,7 +211,7 @@ def search_author_by_name(
 
 ```python
 def author_rerank(
-    db_path: str,                  # SQLite数据库路径
+    db_path: str,                  # 兼容旧参数；现在作为DATABASE_URL覆盖值
     paper_results: List[Tuple],    # 论文搜索结果
     original_query: str = None,    # 原始查询
 ) -> List[Dict]:
@@ -257,7 +274,13 @@ class AgentEngine:
 
 ### 数据库配置
 
-默认数据库路径：`backend/data/papers.db`
+通过 `.env` 或环境变量配置：
+
+```bash
+DATABASE_URL=postgresql://academic_app:AcademicApp_2026!@localhost:5432/academic_recommendation
+```
+
+现有 `backend/data/papers.db` 仅作为历史数据迁移源使用。
 
 ### Web服务配置
 
@@ -282,7 +305,7 @@ class AgentEngine:
 
 - 感谢信息管理学院闵超副教授提供的项目支持
 - 感谢熊宇宸，李子冉，孟昭轩同学对项目的贡献
-- 感谢 [sqlite-vec](https://github.com/asg017/sqlite-vec) 提供的向量搜索功能
+- 感谢 [pgvector](https://github.com/pgvector/pgvector) 提供的 PostgreSQL 向量搜索能力
 - 感谢 LangGraph 团队提供的工作流管理框架
 
 

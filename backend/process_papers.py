@@ -5,7 +5,7 @@
 功能：
 1. 逐行读取Excel文件
 2. 批量进行embedding(batch size=10)
-3. 将论文信息存入SQLite
+3. 将论文信息存入PostgreSQL/pgvector
 4. 构建FAISS论文向量索引
 5. 计算学者向量并构建索引
 6. FAISS GPU加速
@@ -16,7 +16,6 @@
 import os
 import sys
 import json
-import sqlite3
 import openpyxl
 import numpy as np
 from datetime import datetime
@@ -31,6 +30,7 @@ except ImportError:
 
 # 导入embedding功能
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
+from database import get_connection, initialize_schema, redact_database_url
 from embedding import get_embedding, close_client
 
 # 尝试导入FAISS并检测GPU
@@ -45,10 +45,10 @@ except ImportError:
 
 
 class PaperProcessor:
-    def __init__(self, excel_path: str, db_path: str = r'D:\hjf\academic-recommendation-system\backend\data\papers.db', batch_size: int = 10, checkpoint_interval: int = 10000):
+    def __init__(self, excel_path: str, db_path: str = None, batch_size: int = 10, checkpoint_interval: int = 10000):
         """初始化处理器"""
         self.excel_path = excel_path
-        self.db_path = db_path
+        self.db_path = db_path  # Legacy name; treated as a DATABASE_URL override when provided.
         self.batch_size = batch_size
         self.checkpoint_interval = checkpoint_interval  # 检查点间隔
         self.paper_index = None  # FAISS论文索引
@@ -96,21 +96,10 @@ class PaperProcessor:
     
     def connect_db(self):
         """连接数据库"""
-        import os
-        # 打印数据库文件路径
-        db_full_path = os.path.abspath(self.db_path)
-        print(f"Database file path: {db_full_path}")
-        
-        # 确保目录存在
-        db_dir = os.path.dirname(db_full_path)
-        if db_dir and not os.path.exists(db_dir):
-            os.makedirs(db_dir, exist_ok=True)
-            print(f"Created directory: {db_dir}")
-        
         try:
-            self.conn = sqlite3.connect(self.db_path)
+            self.conn = get_connection(self.db_path)
             self.cursor = self.conn.cursor()
-            print(f"Successfully connected to database: {db_full_path}")
+            print(f"Successfully connected to database: {redact_database_url(self.db_path)}")
             self.create_tables()
         except Exception as e:
             print(f"Error connecting to database: {e}")
@@ -118,49 +107,7 @@ class PaperProcessor:
 
     def create_tables(self):
         """创建数据库表"""
-        # 论文表
-        self.cursor.execute('''
-        CREATE TABLE IF NOT EXISTS papers (
-            paper_id TEXT PRIMARY KEY,
-            title TEXT NOT NULL,
-            keywords TEXT,
-            publish_time TEXT,
-            venue TEXT,
-            vector_id INTEGER,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )
-        ''')
-        
-        # 学者表
-        self.cursor.execute('''
-        CREATE TABLE IF NOT EXISTS scholars (
-            scholar_id TEXT PRIMARY KEY,
-            name TEXT NOT NULL,
-            department TEXT,
-            paper_count INTEGER DEFAULT 0,
-            llm_explain TEXT,
-            vector_id INTEGER,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )
-        ''')
-        
-        # 论文-作者关联表
-        self.cursor.execute('''
-        CREATE TABLE IF NOT EXISTS paper_authors (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            paper_id TEXT NOT NULL,
-            scholar_id TEXT NOT NULL,
-            UNIQUE(paper_id, scholar_id),
-            FOREIGN KEY (paper_id) REFERENCES papers(paper_id) ON DELETE CASCADE,
-            FOREIGN KEY (scholar_id) REFERENCES scholars(scholar_id) ON DELETE CASCADE
-        )
-        ''')
-        
-        # 创建索引
-        self.cursor.execute('CREATE INDEX IF NOT EXISTS idx_paper_authors_paper ON paper_authors(paper_id)')
-        self.cursor.execute('CREATE INDEX IF NOT EXISTS idx_paper_authors_scholar ON paper_authors(scholar_id)')
-        
-        self.conn.commit()
+        initialize_schema(self.conn)
     
     def read_excel(self):
         """读取Excel文件"""
@@ -341,7 +288,7 @@ class PaperProcessor:
             
             # 获取向量
             vector = embed_dict.get(embed_text)
-            if not vector:
+            if vector is None or len(vector) == 0:
                 print(f"Warning: No embedding for paper {paper_id}")
                 continue
             
@@ -355,8 +302,26 @@ class PaperProcessor:
             
             # 存储论文信息
             self.cursor.execute(
-                "INSERT OR REPLACE INTO papers (paper_id, title, keywords, publish_time, venue, vector_id) VALUES (?, ?, ?, ?, ?, ?)",
-                (paper_id, title, real_keywords_str, publish_time_int, venue, vector_id)
+                """
+                INSERT INTO papers (paper_id, title, keywords, publish_time, venue, vector_id)
+                VALUES (%s, %s, %s, %s, %s, %s)
+                ON CONFLICT (paper_id) DO UPDATE SET
+                    title = EXCLUDED.title,
+                    keywords = EXCLUDED.keywords,
+                    publish_time = EXCLUDED.publish_time,
+                    venue = EXCLUDED.venue,
+                    vector_id = EXCLUDED.vector_id
+                """,
+                (paper_id, title, real_keywords_str, publish_time_int, venue, vector_id),
+            )
+            self.cursor.execute(
+                """
+                INSERT INTO vec_papers (vector_id, embedding)
+                VALUES (%s, %s)
+                ON CONFLICT (vector_id) DO UPDATE SET
+                    embedding = EXCLUDED.embedding
+                """,
+                (vector_id, vector),
             )
             
             # 处理作者
@@ -367,21 +332,29 @@ class PaperProcessor:
                 
                 # 存储学者信息
                 self.cursor.execute(
-                    "INSERT OR IGNORE INTO scholars (scholar_id, name, department) VALUES (?, ?, ?)",
-                    (scholar_id, scholar_name, scholar_dept)
+                    """
+                    INSERT INTO scholars (scholar_id, name, department)
+                    VALUES (%s, %s, %s)
+                    ON CONFLICT (scholar_id) DO NOTHING
+                    """,
+                    (scholar_id, scholar_name, scholar_dept),
                 )
                 
                 # 更新论文计数
                 self.cursor.execute(
-                    "UPDATE scholars SET paper_count = paper_count + 1 WHERE scholar_id = ?",
-                    (scholar_id,)
+                    "UPDATE scholars SET paper_count = paper_count + 1 WHERE scholar_id = %s",
+                    (scholar_id,),
                 )
                 
                 # 存储论文-作者关联
                 try:
                     self.cursor.execute(
-                        "INSERT OR IGNORE INTO paper_authors (paper_id, scholar_id) VALUES (?, ?)",
-                        (paper_id, scholar_id)
+                        """
+                        INSERT INTO paper_authors (paper_id, scholar_id)
+                        VALUES (%s, %s)
+                        ON CONFLICT (paper_id, scholar_id) DO NOTHING
+                        """,
+                        (paper_id, scholar_id),
                     )
                 except Exception as e:
                     print(f"Error inserting paper-author relation: {e}")
@@ -519,8 +492,17 @@ class PaperProcessor:
                 # 更新学者向量ID
                 vector_id = len(self.scholar_vectors) - 1
                 self.cursor.execute(
-                    "UPDATE scholars SET vector_id = ? WHERE scholar_id = ?",
-                    (vector_id, scholar_id)
+                    "UPDATE scholars SET vector_id = %s WHERE scholar_id = %s",
+                    (vector_id, scholar_id),
+                )
+                self.cursor.execute(
+                    """
+                    INSERT INTO vec_authors (author_id, embedding)
+                    VALUES (%s, %s)
+                    ON CONFLICT (author_id) DO UPDATE SET
+                        embedding = EXCLUDED.embedding
+                    """,
+                    (vector_id, avg_vector),
                 )
         
         self.conn.commit()
@@ -553,8 +535,8 @@ class PaperProcessor:
             for idx, (scholar_id,) in enumerate(scholars, 1):
                 # 查询学者的所有论文
                 self.cursor.execute(
-                    "SELECT p.vector_id FROM papers p JOIN paper_authors pa ON p.paper_id = pa.paper_id WHERE pa.scholar_id = ?",
-                    (scholar_id,)
+                    "SELECT p.vector_id FROM papers p JOIN paper_authors pa ON p.paper_id = pa.paper_id WHERE pa.scholar_id = %s",
+                    (scholar_id,),
                 )
                 paper_vector_ids = [row[0] for row in self.cursor.fetchall()]
                 
@@ -611,8 +593,8 @@ class PaperProcessor:
         """更新学者的LLM解释"""
         try:
             self.cursor.execute(
-                "UPDATE scholars SET llm_explain = ? WHERE scholar_id = ?",
-                (llm_explain, scholar_id)
+                "UPDATE scholars SET llm_explain = %s WHERE scholar_id = %s",
+                (llm_explain, scholar_id),
             )
             self.conn.commit()
             return True
