@@ -16,6 +16,89 @@ load_dotenv()
 api_key = os.getenv("rerank_API_KEY")
 
 
+def normalize_rerank_scores(rerank_scores: Dict[int, float]) -> Dict[int, float]:
+    """Normalize rerank scores to a comparable 0-1 relevance scale."""
+    if not rerank_scores:
+        return {}
+
+    values = [float(score) for score in rerank_scores.values()]
+    min_score = min(values)
+    max_score = max(values)
+
+    if 0 <= min_score and max_score <= 1:
+        return {
+            index: max(0.0, min(1.0, float(score)))
+            for index, score in rerank_scores.items()
+        }
+
+    if math.isclose(max_score, min_score):
+        return {index: 1.0 for index in rerank_scores}
+
+    return {
+        index: max(0.0, min(1.0, (float(score) - min_score) / (max_score - min_score)))
+        for index, score in rerank_scores.items()
+    }
+
+
+def compute_freshness_score(publish_time, current_year: int) -> float:
+    """Return a bounded freshness score so older but classic papers are not erased."""
+    if not publish_time:
+        return 0.85
+
+    try:
+        if isinstance(publish_time, str):
+            publish_year = int(publish_time[:4])
+        else:
+            publish_year = int(publish_time)
+    except (ValueError, TypeError):
+        return 0.85
+
+    years_diff = max(0, current_year - publish_year)
+    return 0.75 + 0.25 * math.exp(-0.08 * years_diff)
+
+
+def compute_author_score(base_scores: List[float]) -> Dict:
+    """Score an author by strongest papers first, with only mild quantity bonus."""
+    if not base_scores:
+        return {
+            "score": 0,
+            "top1_score": 0,
+            "top3_score": 0,
+            "evidence_score": 0,
+            "quantity_bonus": 1,
+            "good_paper_count": 0,
+        }
+
+    scores = sorted(base_scores, reverse=True)
+    scores = [score if score >= 0.25 else score * 0.3 for score in scores]
+
+    top1_score = scores[0]
+    top3_score = sum(scores[:3]) / min(3, len(scores))
+    evidence_raw = sum(
+        score / math.log2(rank + 2)
+        for rank, score in enumerate(scores[:5])
+    )
+    evidence_score = min(evidence_raw / 2.5, 1.0)
+    good_paper_count = sum(1 for score in scores if score >= 0.45)
+    quantity_bonus = 1 + 0.25 * (1 - math.exp(-good_paper_count / 2))
+
+    quality_score = (
+        0.55 * top1_score +
+        0.30 * top3_score +
+        0.15 * evidence_score
+    )
+    final_score = quality_score * quantity_bonus
+
+    return {
+        "score": final_score,
+        "top1_score": top1_score,
+        "top3_score": top3_score,
+        "evidence_score": evidence_score,
+        "quantity_bonus": quantity_bonus,
+        "good_paper_count": good_paper_count,
+    }
+
+
 def author_rerank(
     db_path: Optional[str] = None,
     paper_results: List[Tuple] = None,
@@ -53,6 +136,8 @@ def author_rerank(
                 print(f"Rerank API error: {resp}")
         except Exception as e:
             print(f"Rerank API exception: {e}")
+
+    normalized_rerank_scores = normalize_rerank_scores(rerank_scores)
 
     with db_connection(db_path) as db:
         author_papers = defaultdict(list)
@@ -123,57 +208,22 @@ def author_rerank(
 
             for paper in papers:
                 paper_index = paper["paper_index"]
-                if paper_index in rerank_scores:
-                    relevance_score = rerank_scores[paper_index]
+                if paper_index in normalized_rerank_scores:
+                    relevance_score = normalized_rerank_scores[paper_index]
                 else:
                     relevance_score = cosine_similarity_score(paper["distance"])
 
-                publish_time = paper["publish_time"]
-                if publish_time:
-                    try:
-                        if isinstance(publish_time, str):
-                            publish_time = int(publish_time[:4])
-                        else:
-                            publish_time = int(publish_time)
-
-                        years_diff = current_year - publish_time
-                        time_decay = math.exp(-0.1 * years_diff)
-                    except (ValueError, TypeError):
-                        time_decay = 0.5
-                else:
-                    time_decay = 0.5
+                time_decay = compute_freshness_score(paper["publish_time"], current_year)
 
                 base_score = relevance_score * time_decay
+                paper["relevance_score"] = relevance_score
+                paper["freshness_score"] = time_decay
+                paper["paper_score"] = base_score
                 base_scores.append(base_score)
                 time_scores.append(time_decay)
 
-            weighted_base_scores = []
-            for base_score in base_scores:
-                if base_score < 0.4:
-                    weighted_base_scores.append(base_score * 0.5)
-                elif base_score < 0.6:
-                    weighted_base_scores.append(base_score)
-                else:
-                    weighted_base_scores.append(base_score * 1.2)
-
-            total_weighted_base = sum(weighted_base_scores)
-            max_base_score = max(base_scores) if base_scores else 0
-            quality_factor = 0.5 + 0.5 * max_base_score if base_scores else 0
-
-            if paper_count > 0:
-                base_quantity_factor = math.log(paper_count + 1) / math.log(10)
-                avg_base_score = sum(base_scores) / len(base_scores)
-                if avg_base_score < 0.4:
-                    quantity_factor = base_quantity_factor * 0.5
-                elif avg_base_score < 0.6:
-                    quantity_factor = base_quantity_factor
-                else:
-                    quantity_factor = base_quantity_factor * 1.2
-                quantity_factor = min(quantity_factor, 1.0)
-            else:
-                quantity_factor = 0
-
-            final_score = total_weighted_base * quality_factor * quantity_factor
+            score_detail = compute_author_score(base_scores)
+            final_score = score_detail["score"]
             avg_relevance = sum(base_scores) / len(base_scores) if base_scores else 0
             avg_time = sum(time_scores) / len(time_scores) if time_scores else 0
 
@@ -188,32 +238,46 @@ def author_rerank(
                 "llm_explain": author_info["llm_explain"],
                 "score": final_score,
                 "paper_count": paper_count,
+                "good_paper_count": score_detail["good_paper_count"],
+                "top1_score": score_detail["top1_score"],
+                "top3_score": score_detail["top3_score"],
+                "evidence_score": score_detail["evidence_score"],
+                "quantity_bonus": score_detail["quantity_bonus"],
                 "avg_relevance": avg_relevance,
                 "avg_time_score": avg_time,
-                "quantity_factor": quantity_factor,
-                "papers": sorted(papers, key=lambda x: x["distance"]),
+                "papers": sorted(papers, key=lambda x: x.get("paper_score", 0), reverse=True),
             }
 
         sorted_authors = sorted(author_scores.values(), key=lambda x: x["score"], reverse=True)
 
         formatted_authors = []
         for author in sorted_authors:
-            scholar_id = author["scholar_id"] or ""
+            scholar_id = author["scholar_id"]
             formatted_author = {
                 "name": author["name"],
                 "department": author["department"],
-                "id": scholar_id.split("_")[-1] if scholar_id else "",
+                "id": scholar_id.split("_")[-1] if scholar_id else None,
                 "total_paper_count": author["total_paper_count"],
                 "paper_count_in_results": author["paper_count"],
                 "llm_explain": author["llm_explain"],
                 "search_score": round(author["score"], 4),
+                "good_paper_count": author["good_paper_count"],
+                "top1_score": round(author["top1_score"], 4),
+                "top3_score": round(author["top3_score"], 4),
+                "evidence_score": round(author["evidence_score"], 4),
+                "quantity_bonus": round(author["quantity_bonus"], 4),
+                "avg_relevance": round(author["avg_relevance"], 4),
+                "avg_time_score": round(author["avg_time_score"], 4),
                 "related_papers": [
                     {
                         "title": paper["title"],
                         "venue": paper["venue"],
                         "keywords": paper["keywords"],
                         "publish_time": paper["publish_time"],
-                        "similarity_score": round(cosine_similarity_score(paper["distance"]), 4),
+                        "similarity_score": round(paper.get("relevance_score", 0), 4),
+                        "paper_score": round(paper.get("paper_score", 0), 4),
+                        "relevance_score": round(paper.get("relevance_score", 0), 4),
+                        "freshness_score": round(paper.get("freshness_score", 0), 4),
                         "authors": paper.get("original_authors", paper.get("authors", "")),
                     }
                     for paper in author["papers"]

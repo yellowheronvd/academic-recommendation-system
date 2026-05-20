@@ -12,6 +12,8 @@ import time
 import datetime
 import json
 import uuid
+import copy
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 # 导入外部模块
 from paper_search import paper_search
@@ -50,6 +52,7 @@ class AgentConfig(TypedDict):
     memory_compress_after_messages: int
     memory_max_context_chars: int
     memory_summary_chars: int
+    max_parallel_tool_calls: int
 
 class ConversationMemory(TypedDict, total=False):
     """Rolling long-term memory for one conversation."""
@@ -136,9 +139,9 @@ class AgentEngine:
 - 交叉验证：使用不同但相关的检索词验证发现的趋势和模式
 
 **学者检索策略**
-- 学者导向请求：在论文检索后，对出现最多最有代表性的三到五个学者，逐一使用 author_search
+- 学者导向请求：在论文检索后，对出现最多最有代表性的三到五个学者，使用 author_search 的 ids 参数并行检索
 - 领域导向请求：仅在最终阶段检索 1-2 位最具代表性的学者作为示例
-- 每次仅查询单个作者 ID，确保在初始论文搜索提供了足够上下文后才使用
+- 单个作者使用 author_search 的 id 参数；多个作者使用 author_search 的 ids 参数，确保在初始论文搜索提供了足够上下文后才使用
 
 **重要约束**
 - 不要尝试检索全文，因为全文不存在
@@ -237,7 +240,7 @@ class AgentEngine:
 - 用途：按 ID（不是按姓名）搜索特定作者，返回作者基本信息和最新论文
 - 使用限制：
   * 仅在初始论文搜索提供了足够上下文之后才使用
-  * 每次仅针对单个作者 ID
+  * 单个作者 ID 使用 id 参数；多个作者 ID 使用 ids 参数
   * 根据用户意图类型决定检索深度：
     - 学者导向：检索所有高频作者（出现≥2 次）
     - 领域导向：仅检索 1-2 位最具代表性的学者
@@ -487,6 +490,55 @@ Return the updated memory summary only.
         state = await self.execute_loop(state, query, messages, tools, callback)
         
         return state
+
+    async def _emit_callback(self, callback, step: Dict[str, Any]) -> None:
+        snapshot = copy.deepcopy(step)
+        if asyncio.iscoroutinefunction(callback):
+            await callback(snapshot)
+        else:
+            callback(snapshot)
+
+    def _get_config_int(self, key: str, default: int) -> int:
+        try:
+            return int(self.config.get(key, default) or default)
+        except Exception:
+            return default
+
+    async def _execute_single_tool_call(self, tool_call_info: Dict[str, Any]) -> Dict[str, Any]:
+        tool_start = time.time()
+        result = await self.tool_registry.execute_tool(
+            tool_call_info['name'],
+            tool_call_info.get('args', {})
+        )
+        tool_call_info['result'] = result
+        tool_call_info['duration'] = int((time.time() - tool_start) * 1000)
+
+        if self.config.get('reflection_enabled', False):
+            reflection = await self.generate_reflection(
+                tool_call_info['name'],
+                result.get('output', '')
+            )
+            tool_call_info['reflection'] = reflection
+
+        return tool_call_info
+
+    async def execute_tool_calls_parallel(self, step: Dict[str, Any], callback=None) -> None:
+        tool_calls = step.get('tool_calls', [])
+        if not tool_calls:
+            return
+
+        max_parallel = max(1, self._get_config_int('max_parallel_tool_calls', 6))
+        semaphore = asyncio.Semaphore(max_parallel)
+
+        async def run_with_limit(tool_call_info: Dict[str, Any]) -> Dict[str, Any]:
+            async with semaphore:
+                return await self._execute_single_tool_call(tool_call_info)
+
+        tasks = [asyncio.create_task(run_with_limit(tool_call_info)) for tool_call_info in tool_calls]
+        for task in asyncio.as_completed(tasks):
+            await task
+            if callback:
+                await self._emit_callback(callback, step)
     
     async def execute_loop(self, state: AgentState, query: str, messages: List[Dict[str, Any]], tools: List[Dict[str, Any]], callback=None) -> AgentState:
         """执行推理循环"""
@@ -508,10 +560,7 @@ Return the updated memory summary only.
             
             # 立即调用回调，发送思考步骤（即使thought为空也要触发，以便处理后续的工具调用）
             if callback:
-                if asyncio.iscoroutinefunction(callback):
-                    await callback(step.copy())
-                else:
-                    callback(step.copy())
+                await self._emit_callback(callback, step)
             
             # 2. 检查是否完成
             if response.get('finish_reason') == 'stop' and not response.get('tool_calls'):
@@ -543,13 +592,12 @@ Return the updated memory summary only.
                 for tool_call in response['tool_calls']:
                     tool_call_id = tool_call.get('id', self.generate_event_id('tool'))
                     tool_name = tool_call['function']['name']
-                    
+
                     try:
                         args = json.loads(tool_call['function']['arguments'])
                     except Exception:
                         args = {}
-                    
-                    # 构建工具调用信息（初始状态）
+
                     tool_call_info = {
                         'id': tool_call_id,
                         'name': tool_name,
@@ -558,36 +606,13 @@ Return the updated memory summary only.
                         'duration': 0,
                         'reflection': None
                     }
-                    
+
                     step['tool_calls'].append(tool_call_info)
-                    
-                    # 调用回调，发送工具调用开始信息
+
                     if callback:
-                        if asyncio.iscoroutinefunction(callback):
-                            await callback(step.copy())
-                        else:
-                            callback(step.copy())
-                    
-                    # 执行工具
-                    tool_start = time.time()
-                    result = await self.tool_registry.execute_tool(tool_name, args)
-                    tool_duration = int((time.time() - tool_start) * 1000)
-                    
-                    # 更新工具调用信息
-                    tool_call_info['result'] = result
-                    tool_call_info['duration'] = tool_duration
-                    
-                    # 可选：执行反思
-                    if self.config.get('reflection_enabled', False):
-                        reflection = await self.generate_reflection(tool_name, result.get('output', ''))
-                        tool_call_info['reflection'] = reflection
-                    
-                    # 调用回调，发送工具调用结果信息
-                    if callback:
-                        if asyncio.iscoroutinefunction(callback):
-                            await callback(step.copy())
-                        else:
-                            callback(step.copy())
+                        await self._emit_callback(callback, step)
+
+                await self.execute_tool_calls_parallel(step, callback)
             
             # 5. Observe: 将工具结果添加到消息历史
             messages = self.append_tool_results(messages, step)
@@ -597,10 +622,7 @@ Return the updated memory summary only.
             
             # 调用回调，发送完整步骤信息
             if callback:
-                if asyncio.iscoroutinefunction(callback):
-                    await callback(step)
-                else:
-                    callback(step)
+                await self._emit_callback(callback, step)
         
         # 如果达到最大迭代次数仍未完成，生成最终答案
         if not state['is_complete']:
@@ -807,7 +829,7 @@ class ToolRegistry:
         self.tools = {
             'author_search': {
                 'name': 'author_search',
-                'description': 'Search for specific authors by ID',
+                'description': 'Search author details by ID. Use id for one author, or ids for multiple authors; multiple IDs are searched in parallel.',
                 'parameters': {
                     'type': 'object',
                     'properties': {
@@ -815,13 +837,17 @@ class ToolRegistry:
                             'type': 'string',
                             'description': 'Author ID'
                         },
+                        'ids': {
+                            'type': 'array',
+                            'items': {'type': 'string'},
+                            'description': 'Author IDs to search in parallel'
+                        },
                         'top_k': {
                             'type': 'integer',
                             'description': 'Number of results to return',
                             'default': 10
                         }
-                    },
-                    'required': ['id']
+                    }
                 },
                 'function': self.author_search
             },
@@ -870,7 +896,11 @@ class ToolRegistry:
         """执行工具"""
         if tool_name in self.tools:
             try:
-                result = self.tools[tool_name]['function'](args)
+                tool_func = self.tools[tool_name]['function']
+                if asyncio.iscoroutinefunction(tool_func):
+                    result = await tool_func(args)
+                else:
+                    result = await asyncio.to_thread(tool_func, args)
                 return {
                     'success': True,
                     'output': result,
@@ -891,46 +921,114 @@ class ToolRegistry:
     
 
     
+    def _format_author_search_result(self, author_id: str, search_result: Any, top_k: int) -> str:
+        if isinstance(search_result, dict):
+            if "error" in search_result:
+                return f"Author ID {author_id}\nError: {search_result['error']}"
+
+            scholar = search_result.get('scholar', {})
+            result = "Author search results:\n\n"
+            result += f"Scholar: {scholar.get('name', 'Unknown')}\n"
+            result += f"Department: {scholar.get('department', 'Unknown')}\n"
+            result += f"ID: {scholar.get('id', author_id)}\n"
+            result += f"Total papers: {scholar.get('total_paper_count', 0)}\n"
+            result += f"Research area: {scholar.get('llm_explain', 'Unknown')}\n\n"
+
+            papers = search_result.get('latest_papers', [])
+            result += f"Latest {len(papers[:top_k])} papers:\n"
+            for i, paper in enumerate(papers[:top_k]):
+                result += f"{i+1}. {paper.get('title', 'Unknown')}\n"
+                result += f"   Venue: {paper.get('venue', 'Unknown')}\n"
+                result += f"   Publish time: {paper.get('publish_time', 'Unknown')}\n"
+                result += f"   Authors: {paper.get('authors', 'Unknown')}\n\n"
+
+            return result
+
+        if isinstance(search_result, list):
+            if not search_result:
+                return f"Author ID {author_id}\nNo author results found."
+
+            result = f"Author search results for ID {author_id}:\n\n"
+            for i, scholar in enumerate(search_result):
+                result += f"{i+1}. Scholar: {scholar.get('name', 'Unknown')}\n"
+                result += f"   Department: {scholar.get('department', 'Unknown')}\n"
+                result += f"   ID: {scholar.get('id', 'Unknown')}\n"
+                result += f"   Total papers: {scholar.get('total_paper_count', 0)}\n"
+                if scholar.get('search_score') is not None:
+                    result += f"   Search score: {scholar.get('search_score')}\n"
+                result += f"   Research area: {scholar.get('llm_explain', 'Unknown')}\n"
+
+                related_papers = scholar.get('related_papers') or []
+                if related_papers:
+                    result += f"   Related papers ({min(len(related_papers), top_k)} shown):\n"
+                    for j, paper in enumerate(related_papers[:top_k]):
+                        result += f"     {j+1}. {paper.get('title', 'Unknown')}\n"
+                        result += f"        Venue: {paper.get('venue', 'Unknown')}\n"
+                        result += f"        Publish time: {paper.get('publish_time', 'Unknown')}\n"
+                result += "\n"
+
+            return result
+
+        return str(search_result)
+
     def author_search(self, args: Dict[str, Any]) -> str:
         """作者搜索工具"""
         author_id = args.get('id')
+        author_ids = args.get('ids')
         top_k = args.get('top_k', 10)
         
         try:
+            if author_ids:
+                return self._search_authors_parallel({'ids': author_ids, 'top_k': top_k})
+
             if author_id:
                 # 按ID搜索
                 search_result = author_search(scholar_id=author_id, top_k=top_k)
             else:
                 return "Please provide author ID"
-            
-            # 检查是否有错误
-            if "error" in search_result:
-                return f"Error: {search_result['error']}"
-            
-            # 格式化结果
-            result = "Author search results:\n\n"
-            
-            # 添加学者基本信息
-            scholar = search_result['scholar']
-            result += f"Scholar: {scholar.get('name', 'Unknown')}\n"
-            result += f"Department: {scholar.get('department', 'Unknown')}\n"
-            result += f"ID: {scholar.get('id', 'Unknown')}\n"
-            result += f"Total papers: {scholar.get('total_paper_count', 0)}\n"
-            result += f"Research area: {scholar.get('llm_explain', 'Unknown')}\n\n"
-            
-            # 添加最新论文
-            papers = search_result['latest_papers']
-            result += f"Latest {len(papers)} papers:\n"
-            for i, paper in enumerate(papers[:10]):
-                result += f"{i+1}. {paper.get('title', 'Unknown')}\n"
-                result += f"   Venue: {paper.get('venue', 'Unknown')}\n"
-                result += f"   Publish time: {paper.get('publish_time', 'Unknown')}\n"
-                result += f"   Authors: {paper.get('authors', 'Unknown')}\n\n"
-            
-            return result
+
+            return self._format_author_search_result(author_id, search_result, top_k)
         except Exception as e:
             return f"Error in author search: {str(e)}"
     
+    def _search_authors_parallel(self, args: Dict[str, Any]) -> str:
+        """Search several authors concurrently."""
+        raw_ids = args.get('ids') or []
+        if isinstance(raw_ids, str):
+            raw_ids = raw_ids.replace(",", ";").split(";")
+
+        author_ids = []
+        seen = set()
+        for author_id in raw_ids:
+            author_id = str(author_id).strip()
+            if author_id and author_id not in seen:
+                author_ids.append(author_id)
+                seen.add(author_id)
+
+        if not author_ids:
+            return "Please provide author IDs"
+
+        top_k = int(args.get('top_k', 10) or 10)
+        max_workers = min(len(author_ids), 8)
+        results = {}
+
+        with ThreadPoolExecutor(max_workers=max_workers) as executor:
+            future_map = {
+                executor.submit(self.author_search, {'id': author_id, 'top_k': top_k}): author_id
+                for author_id in author_ids
+            }
+            for future in as_completed(future_map):
+                author_id = future_map[future]
+                try:
+                    results[author_id] = future.result()
+                except Exception as e:
+                    results[author_id] = f"Author ID {author_id}\nError: {str(e)}"
+
+        output = [f"Author search completed for {len(author_ids)} author IDs."]
+        for author_id in author_ids:
+            output.append(results.get(author_id, f"Author ID {author_id}\nNo result returned."))
+        return "\n\n".join(output)
+
     def paper_search(self, args: Dict[str, Any]) -> str:
         """论文搜索工具"""
         query = args.get('query', '')
@@ -987,7 +1085,8 @@ def create_agent_engine():
         memory_recent_messages=8,
         memory_compress_after_messages=10,
         memory_max_context_chars=12000,
-        memory_summary_chars=2200
+        memory_summary_chars=2200,
+        max_parallel_tool_calls=6
     )
     
     llm = initialize_llm()
@@ -1007,7 +1106,8 @@ async def create_async_agent_engine():
         memory_recent_messages=8,
         memory_compress_after_messages=10,
         memory_max_context_chars=12000,
-        memory_summary_chars=2200
+        memory_summary_chars=2200,
+        max_parallel_tool_calls=6
     )
     
     llm = initialize_llm()

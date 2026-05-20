@@ -122,7 +122,7 @@ def field_search_node(state: BaseState) -> Command[Literal["generate_response_no
         "message": f"正在搜索研究领域 '{query}' 的相关学者...",
         "data": {"query": query}
     }
-    query_expanded,search_results = paper_search(query=query, top_k=100, test_mode=False)
+    query_expanded,search_results = paper_search(query=query, top_k=200, test_mode=False)
     author_details = author_rerank(paper_results=search_results, original_query=query)
     state["conversation"]["query_expansion"] = query_expanded
     state["conversation"]["original_query"] = query

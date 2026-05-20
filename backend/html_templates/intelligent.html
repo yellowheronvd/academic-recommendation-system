@@ -1817,6 +1817,8 @@
                     }
                 } else if (args.id) {
                     argsSummary = args.id;
+                } else if (Array.isArray(args.ids)) {
+                    argsSummary = `${args.ids.length} IDs`;
                 }
             }
             

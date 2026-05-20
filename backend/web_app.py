@@ -92,6 +92,10 @@ def map_author_for_frontend(author: dict) -> dict:
     mapped['papers'] = papers
     return mapped
 
+def display_tool_name(tool_name: str) -> str:
+    """Normalize internal tool names before showing them in the UI."""
+    return "author_search" if tool_name == "batch_author_search" else tool_name
+
 # 会话存储，用于保存图实例和状态
 sessions = {}
 
@@ -1026,14 +1030,17 @@ async def intelligent_search_stream(query: str = Form(...), session_id: str = Fo
                 # 处理工具调用
                 for tool_call in step.get('tool_calls', []):
                     tool_call_key = f"tool-{tool_call['id']}"
+                    tool_name = tool_call['name']
+                    tool_args = tool_call.get('args', {})
+                    display_name = display_tool_name(tool_name)
                     
                     # 发送工具调用开始 - 只处理一次
                     tool_start_key = f"start-{tool_call['id']}"
                     if tool_start_key not in processed_tool_starts:
                         data = {
                             "type": "tool_call",
-                            "tool_name": tool_call['name'],
-                            "arguments": tool_call['args'],
+                            "tool_name": display_name,
+                            "arguments": tool_args,
                             "tool_call_id": tool_call['id']
                         }
                         yield f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
@@ -1047,27 +1054,36 @@ async def intelligent_search_stream(query: str = Form(...), session_id: str = Fo
                         tool_data = {
                             "display_type": "tool_result",
                             "output": tool_call['result'].get('output', ''),
-                            "args": tool_call['args']
+                            "args": tool_args
                         }
                         
                         # 为不同工具设置不同的 display_type
-                        if tool_call['name'] == 'paper_search':
+                        if tool_name == 'paper_search':
                             display_type = "search_results"
                             tool_data = {
                                 "display_type": "search_results",
                                 "results": [],
                                 "count": 0,
                                 "output": tool_call['result'].get('output', ''),
-                                "args": tool_call['args']
+                                "args": tool_args
                             }
-                        elif tool_call['name'] == 'author_search':
+                        elif tool_name in ('author_search', 'batch_author_search'):
+                            author_ids = tool_args.get('ids') or []
+                            if isinstance(author_ids, str):
+                                author_ids = [
+                                    item.strip()
+                                    for item in author_ids.replace(",", ";").split(";")
+                                    if item.strip()
+                                ]
+                            author_count = len(author_ids) if author_ids else (1 if tool_args.get('id') else 0)
+                            author_results = author_ids if author_ids else ([tool_args.get('id')] if tool_args.get('id') else [])
                             display_type = "search_results"
                             tool_data = {
                                 "display_type": "search_results",
-                                "results": [],
-                                "count": 0,
+                                "results": author_results,
+                                "count": author_count,
                                 "output": tool_call['result'].get('output', ''),
-                                "args": tool_call['args']
+                                "args": tool_args
                             }
                         
                         data = {
@@ -1260,7 +1276,7 @@ async def get_session_messages(session_id: str):
                                 if step.get("type") == "thought":
                                     step_info["content"] = step.get("content", "")
                                 elif step.get("type") == "tool_call":
-                                    step_info["name"] = step.get("name", "Unknown")
+                                    step_info["name"] = display_tool_name(step.get("name", "Unknown"))
                                     step_info["args"] = step.get("args", {})
                                     step_info["result"] = step.get("result", "")
                                 elif step.get("type") == "reflection":
@@ -1327,7 +1343,7 @@ async def get_session_messages(session_id: str):
                         if step.get("tool_calls"):
                             for tc in step["tool_calls"]:
                                 response_data["tool_calls"].append({
-                                    "name": tc.get("name", "Unknown"),
+                                    "name": display_tool_name(tc.get("name", "Unknown")),
                                     "arguments": tc.get("args", {}),
                                     "result": tc.get("result", ""),
                                     "timestamp": step.get("timestamp")
@@ -1388,6 +1404,8 @@ def build_assistant_response_html(response_data):
     if tool_calls:
         for tool_call in tool_calls:
             name = tool_call.get("name", "工具调用") if isinstance(tool_call, dict) else "工具调用"
+            if isinstance(tool_call, dict):
+                name = display_tool_name(name)
             arguments = tool_call.get("arguments", {}) if isinstance(tool_call, dict) else {}
             result = tool_call.get("result", "") if isinstance(tool_call, dict) else str(tool_call)
             args_str = str(arguments)
