@@ -1292,7 +1292,7 @@ async def get_session_messages(session_id: str):
                             content_html = build_assistant_response_html(msg["full_response"])
                         else:
                             # 简单的文本响应
-                            content_html = f'<div class="answer-event"><div class="answer-content">{msg["content"]}</div></div>'
+                            content_html = f'<div class="answer-event"><div class="answer-content">{convert_markdown_to_html(msg.get("content", ""))}</div></div>'
                         message_obj["content"] = content_html
                     messages.append(message_obj)
                 return {"messages": messages, "sessionId": session_id}
@@ -1362,7 +1362,7 @@ async def get_session_messages(session_id: str):
                     content_html = build_assistant_response_html(msg["full_response"])
                 else:
                     # 简单的文本响应
-                    content_html = f'<div class="answer-event"><div class="answer-content">{msg["content"]}</div></div>'
+                    content_html = f'<div class="answer-event"><div class="answer-content">{convert_markdown_to_html(msg.get("content", ""))}</div></div>'
                 message_obj["content"] = content_html
             messages.append(message_obj)
         return {"messages": messages, "sessionId": session_id}
@@ -1533,61 +1533,182 @@ def escape_html(text):
 def convert_markdown_to_html(md_text):
     """将Markdown转换为HTML"""
     import re
-    
+
     if not isinstance(md_text, str):
         md_text = str(md_text)
-    
-    # 转义HTML特殊字符
-    md_text = escape_html(md_text)
-    
-    # 处理粗体 **text** -> <strong>text</strong>
-    md_text = re.sub(r'\*\*(.*?)\*\*', r'<strong>\1</strong>', md_text)
-    
-    # 处理斜体 *text* -> <em>text</em>
-    md_text = re.sub(r'\*(.*?)\*', r'<em>\1</em>', md_text)
-    
-    # 处理标题
-    md_text = re.sub(r'^### (.*?)(\n|$)', r'<h3>\1</h3>\2', md_text, flags=re.MULTILINE)
-    md_text = re.sub(r'^## (.*?)(\n|$)', r'<h2>\1</h2>\2', md_text, flags=re.MULTILINE)
-    md_text = re.sub(r'^# (.*?)(\n|$)', r'<h1>\1</h1>\2', md_text, flags=re.MULTILINE)
-    
-    # 处理链接 [text](url) -> <a href="url">text</a>
-    md_text = re.sub(r'\[([^\]]+)\]\(([^)]+)\)', r'<a href="\2" target="_blank">\1</a>', md_text)
-    
-    # 处理代码块
-    lines = md_text.split('\n')
-    result_lines = []
-    in_code_block = False
-    code_block_lines = []
-    
-    for line in lines:
-        if line.strip().startswith('```'):
-            if not in_code_block:
-                in_code_block = True
-                code_block_lines = []
+
+    def sanitize_href(href):
+        value = str(href or "").strip()
+        if re.match(r'^(https?://|mailto:|/|#)', value, flags=re.IGNORECASE):
+            return escape_html(value)
+        return "#"
+
+    def format_inline(text):
+        tokens = []
+        value = str(text)
+
+        def push_token(html):
+            token = f"@@MD_TOKEN_{len(tokens)}@@"
+            tokens.append(html)
+            return token
+
+        value = re.sub(
+            r'`([^`]+)`',
+            lambda match: push_token(f"<code>{escape_html(match.group(1))}</code>"),
+            value,
+        )
+        value = re.sub(
+            r'\[([^\]]+)\]\(([^)\s]+)\)',
+            lambda match: push_token(
+                f'<a href="{sanitize_href(match.group(2))}" target="_blank" rel="noopener noreferrer">'
+                f'{escape_html(match.group(1))}</a>'
+            ),
+            value,
+        )
+
+        html = escape_html(value)
+        html = re.sub(r'\*\*([^*\n]+)\*\*', r'<strong>\1</strong>', html)
+        html = re.sub(r'__([^_\n]+)__', r'<strong>\1</strong>', html)
+        html = re.sub(r'(^|[^*])\*([^*\n]+)\*(?!\*)', r'\1<em>\2</em>', html)
+        html = re.sub(r'(^|[^_])_([^_\n]+)_(?!_)', r'\1<em>\2</em>', html)
+
+        for index, token_html in enumerate(tokens):
+            html = html.replace(f"@@MD_TOKEN_{index}@@", token_html)
+        return html
+
+    def split_table_row(row):
+        trimmed = str(row or "").strip()
+        if trimmed.startswith("|"):
+            trimmed = trimmed[1:]
+        if trimmed.endswith("|"):
+            trimmed = trimmed[:-1]
+        return [cell.strip() for cell in trimmed.split("|")]
+
+    def is_table_row(line):
+        trimmed = str(line or "").strip()
+        return "|" in trimmed and len(split_table_row(trimmed)) >= 2
+
+    def is_table_separator(line):
+        trimmed = str(line or "").strip()
+        if "|" not in trimmed:
+            return False
+        cells = split_table_row(trimmed)
+        return len(cells) >= 2 and all(re.match(r'^:?-{3,}:?$', cell.strip()) for cell in cells)
+
+    def is_table_start(lines, index):
+        return index + 1 < len(lines) and is_table_row(lines[index]) and is_table_separator(lines[index + 1])
+
+    def build_table(rows):
+        headers = "".join(f"<th>{format_inline(cell)}</th>" for cell in rows[0])
+        body_rows = []
+        for row in rows[1:]:
+            cells = "".join(f"<td>{format_inline(cell)}</td>" for cell in row)
+            body_rows.append(f"<tr>{cells}</tr>")
+        return f'<table class="markdown-table"><thead><tr>{headers}</tr></thead><tbody>{"".join(body_rows)}</tbody></table>'
+
+    def is_block_start(lines, index):
+        line = lines[index] if index < len(lines) else ""
+        trimmed = line.strip()
+        return (
+            not trimmed
+            or trimmed.startswith("```")
+            or re.match(r'^(#{1,6})\s+', trimmed)
+            or re.match(r'^([-*_]\s*){3,}$', trimmed)
+            or re.match(r'^>\s?', trimmed)
+            or re.match(r'^\s*[-*+]\s+', line)
+            or re.match(r'^\s*\d+[.)]\s+', line)
+            or is_table_start(lines, index)
+        )
+
+    def parse_list(lines, start_index):
+        ordered = bool(re.match(r'^\s*\d+[.)]\s+', lines[start_index]))
+        matcher = re.compile(r'^\s*\d+[.)]\s+(.+)$' if ordered else r'^\s*[-*+]\s+(.+)$')
+        tag = "ol" if ordered else "ul"
+        items = []
+        index = start_index
+
+        while index < len(lines):
+            match = matcher.match(lines[index])
+            if not match:
+                break
+            item_text = match.group(1).strip()
+            task_match = re.match(r'^\[([ xX])\]\s+(.+)$', item_text)
+            if task_match:
+                checked = " checked" if task_match.group(1).lower() == "x" else ""
+                item_html = f'<input type="checkbox" disabled{checked}> {format_inline(task_match.group(2))}'
             else:
-                # 结束代码块
-                result_lines.append('<pre><code>')
-                result_lines.extend(code_block_lines)
-                result_lines.append('</code></pre>')
-                in_code_block = False
-                code_block_lines = []
-        elif in_code_block:
-            code_block_lines.append(line)
-        else:
-            result_lines.append(line)
-    
-    md_text = '\n'.join(result_lines)
-    
-    # 处理列表项
-    md_text = re.sub(r'^\s*-\s+(.*?)(\n|$)', r'<li>\1</li>\2', md_text, flags=re.MULTILINE)
-    md_text = re.sub(r'(<li>.*?</li>(\n|$))+', r'<ul>\1</ul>', md_text, flags=re.DOTALL)
-    
-    # 处理换行
-    md_text = md_text.replace('\n\n', '<br><br>')
-    md_text = md_text.replace('\n', '<br>')
-    
-    return md_text
+                item_html = format_inline(item_text)
+            items.append(f"<li>{item_html}</li>")
+            index += 1
+
+        return f"<{tag}>{''.join(items)}</{tag}>", index
+
+    lines = md_text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    blocks = []
+    index = 0
+
+    while index < len(lines):
+        line = lines[index]
+        trimmed = line.strip()
+
+        if not trimmed:
+            index += 1
+            continue
+
+        if trimmed.startswith("```"):
+            code_lines = []
+            index += 1
+            while index < len(lines) and not lines[index].strip().startswith("```"):
+                code_lines.append(lines[index])
+                index += 1
+            if index < len(lines):
+                index += 1
+            code_text = "\n".join(code_lines)
+            blocks.append(f"<pre><code>{escape_html(code_text)}</code></pre>")
+            continue
+
+        if is_table_start(lines, index):
+            rows = [split_table_row(lines[index])]
+            index += 2
+            while index < len(lines) and is_table_row(lines[index]):
+                rows.append(split_table_row(lines[index]))
+                index += 1
+            blocks.append(build_table(rows))
+            continue
+
+        heading_match = re.match(r'^(#{1,6})\s+(.+)$', trimmed)
+        if heading_match:
+            level = len(heading_match.group(1))
+            blocks.append(f"<h{level}>{format_inline(heading_match.group(2))}</h{level}>")
+            index += 1
+            continue
+
+        if re.match(r'^([-*_]\s*){3,}$', trimmed):
+            blocks.append("<hr>")
+            index += 1
+            continue
+
+        if re.match(r'^>\s?', trimmed):
+            quote_lines = []
+            while index < len(lines) and re.match(r'^>\s?', lines[index].strip()):
+                quote_lines.append(re.sub(r'^>\s?', '', lines[index].strip()))
+                index += 1
+            blocks.append(f"<blockquote>{'<br>'.join(format_inline(item) for item in quote_lines)}</blockquote>")
+            continue
+
+        if re.match(r'^\s*[-*+]\s+', line) or re.match(r'^\s*\d+[.)]\s+', line):
+            html, index = parse_list(lines, index)
+            blocks.append(html)
+            continue
+
+        paragraph_lines = []
+        while index < len(lines) and not is_block_start(lines, index):
+            paragraph_lines.append(lines[index].strip())
+            index += 1
+        if paragraph_lines:
+            blocks.append(f"<p>{'<br>'.join(format_inline(item) for item in paragraph_lines)}</p>")
+
+    return "\n".join(blocks)
 
 
 if __name__ == "__main__":

@@ -545,10 +545,17 @@
             padding: 0;
         }
         
-        .answer-content h1, .answer-content h2, .answer-content h3 {
+        .answer-content h1, .answer-content h2, .answer-content h3,
+        .answer-content h4, .answer-content h5, .answer-content h6 {
             margin: 16px 0 8px 0;
             font-weight: 600;
             color: var(--td-text-color-primary);
+        }
+
+        .answer-content hr {
+            border: none;
+            border-top: 1px solid var(--td-component-stroke);
+            margin: 14px 0;
         }
         
         .answer-content a {
@@ -2010,116 +2017,202 @@
         // 简单的 Markdown 格式化
         function formatMarkdown(text) {
             if (!text) return '';
-            
-            // 转义 HTML
-            let html = escapeHtml(text);
-            
-            // 代码块
-            html = html.replace(/```(\w+)?\n([\s\S]*?)```/g, '<pre><code>$2</code></pre>');
-            
-            // 行内代码
-            html = html.replace(/`([^`]+)`/g, '<code>$1</code>');
-            
-            // 粗体
-            html = html.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-            
-            // 斜体
-            html = html.replace(/\*([^*]+)\*/g, '<em>$1</em>');
-            
-            // 标题
-            html = html.replace(/^### (.+)$/gm, '<h3>$1</h3>');
-            html = html.replace(/^## (.+)$/gm, '<h2>$1</h2>');
-            html = html.replace(/^# (.+)$/gm, '<h1>$1</h1>');
-            
-            // 列表
-            html = html.replace(/^- (.+)$/gm, '<li>$1</li>');
-            html = html.replace(/(<li>.*<\/li>\n?)+/g, '<ul>$&</ul>');
-            
-            // 链接
-            html = html.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" target="_blank">$1</a>');
-            
-            // Markdown 表格解析
-            html = parseMarkdownTable(html);
-            
-            // 段落
-            html = html.replace(/\n\n/g, '</p><p>');
-            html = '<p>' + html + '</p>';
-            
-            // 清理空段落
-            html = html.replace(/<p><\/p>/g, '');
-            
+
+            const lines = String(text).replace(/\r\n?/g, '\n').split('\n');
+            const blocks = [];
+            let i = 0;
+
+            while (i < lines.length) {
+                const line = lines[i];
+                const trimmed = line.trim();
+
+                if (!trimmed) {
+                    i++;
+                    continue;
+                }
+
+                if (trimmed.startsWith('```')) {
+                    const codeLines = [];
+                    i++;
+                    while (i < lines.length && !lines[i].trim().startsWith('```')) {
+                        codeLines.push(lines[i]);
+                        i++;
+                    }
+                    if (i < lines.length) i++;
+                    blocks.push(`<pre><code>${escapeHtml(codeLines.join('\n'))}</code></pre>`);
+                    continue;
+                }
+
+                if (isMarkdownTableStart(lines, i)) {
+                    const rows = [splitMarkdownTableRow(lines[i])];
+                    i += 2;
+                    while (i < lines.length && isMarkdownTableRow(lines[i])) {
+                        rows.push(splitMarkdownTableRow(lines[i]));
+                        i++;
+                    }
+                    blocks.push(buildHtmlTable(rows));
+                    continue;
+                }
+
+                const headingMatch = trimmed.match(/^(#{1,6})\s+(.+)$/);
+                if (headingMatch) {
+                    const level = headingMatch[1].length;
+                    blocks.push(`<h${level}>${formatInlineMarkdown(headingMatch[2])}</h${level}>`);
+                    i++;
+                    continue;
+                }
+
+                if (/^([-*_]\s*){3,}$/.test(trimmed)) {
+                    blocks.push('<hr>');
+                    i++;
+                    continue;
+                }
+
+                if (/^>\s?/.test(trimmed)) {
+                    const quoteLines = [];
+                    while (i < lines.length && /^>\s?/.test(lines[i].trim())) {
+                        quoteLines.push(lines[i].trim().replace(/^>\s?/, ''));
+                        i++;
+                    }
+                    blocks.push(`<blockquote>${quoteLines.map(formatInlineMarkdown).join('<br>')}</blockquote>`);
+                    continue;
+                }
+
+                if (/^\s*([-*+])\s+/.test(line) || /^\s*\d+[.)]\s+/.test(line)) {
+                    const listResult = parseMarkdownList(lines, i);
+                    blocks.push(listResult.html);
+                    i = listResult.nextIndex;
+                    continue;
+                }
+
+                const paragraphLines = [];
+                while (i < lines.length && !isMarkdownBlockStart(lines, i)) {
+                    paragraphLines.push(lines[i].trim());
+                    i++;
+                }
+                if (paragraphLines.length > 0) {
+                    blocks.push(`<p>${paragraphLines.map(formatInlineMarkdown).join('<br>')}</p>`);
+                }
+            }
+
+            return blocks.join('\n');
+        }
+
+        function isMarkdownBlockStart(lines, index) {
+            const line = lines[index] || '';
+            const trimmed = line.trim();
+            return !trimmed ||
+                trimmed.startsWith('```') ||
+                /^(#{1,6})\s+/.test(trimmed) ||
+                /^([-*_]\s*){3,}$/.test(trimmed) ||
+                /^>\s?/.test(trimmed) ||
+                /^\s*([-*+])\s+/.test(line) ||
+                /^\s*\d+[.)]\s+/.test(line) ||
+                isMarkdownTableStart(lines, index);
+        }
+
+        function parseMarkdownList(lines, startIndex) {
+            const ordered = /^\s*\d+[.)]\s+/.test(lines[startIndex]);
+            const matcher = ordered ? /^\s*\d+[.)]\s+(.+)$/ : /^\s*[-*+]\s+(.+)$/;
+            const tag = ordered ? 'ol' : 'ul';
+            const items = [];
+            let i = startIndex;
+
+            while (i < lines.length) {
+                const match = lines[i].match(matcher);
+                if (!match) break;
+
+                let itemText = match[1].trim();
+                const taskMatch = itemText.match(/^\[([ xX])\]\s+(.+)$/);
+                if (taskMatch) {
+                    const checked = taskMatch[1].toLowerCase() === 'x' ? ' checked' : '';
+                    itemText = `<input type="checkbox" disabled${checked}> ${formatInlineMarkdown(taskMatch[2])}`;
+                } else {
+                    itemText = formatInlineMarkdown(itemText);
+                }
+                items.push(`<li>${itemText}</li>`);
+                i++;
+            }
+
+            return {
+                html: `<${tag}>${items.join('')}</${tag}>`,
+                nextIndex: i
+            };
+        }
+
+        function formatInlineMarkdown(text) {
+            const tokens = [];
+            let value = String(text);
+
+            const pushToken = (html) => {
+                const token = `@@MD_TOKEN_${tokens.length}@@`;
+                tokens.push(html);
+                return token;
+            };
+
+            value = value.replace(/`([^`]+)`/g, (_, code) => {
+                return pushToken(`<code>${escapeHtml(code)}</code>`);
+            });
+
+            value = value.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, label, href) => {
+                const safeHref = sanitizeMarkdownHref(href);
+                return pushToken(`<a href="${safeHref}" target="_blank" rel="noopener noreferrer">${escapeHtml(label)}</a>`);
+            });
+
+            let html = escapeHtml(value);
+            html = html.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
+            html = html.replace(/__([^_\n]+)__/g, '<strong>$1</strong>');
+            html = html.replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, '$1<em>$2</em>');
+            html = html.replace(/(^|[^_])_([^_\n]+)_(?!_)/g, '$1<em>$2</em>');
+
+            tokens.forEach((tokenHtml, index) => {
+                html = html.replace(`@@MD_TOKEN_${index}@@`, tokenHtml);
+            });
             return html;
         }
-        
-        // 解析 Markdown 表格
-        function parseMarkdownTable(text) {
-            const lines = text.split('\n');
-            let result = [];
-            let inTable = false;
-            let tableRows = [];
-            
-            for (let i = 0; i < lines.length; i++) {
-                const line = lines[i];
-                
-                // 检测表格分隔行（包含 |---|---| 的行）
-                if (line.trim().match(/^\|?\s*[-:|]+\s*\|?\s*$/)) {
-                    inTable = true;
-                    continue; // 跳过分隔行
-                }
-                
-                // 检测表格行（包含 | 的行）
-                if (line.trim().startsWith('|') && line.trim().endsWith('|')) {
-                    inTable = true;
-                    const cells = line.split('|').map(cell => cell.trim()).filter(cell => cell !== '');
-                    tableRows.push(cells);
-                } else {
-                    // 非表格行
-                    if (inTable && tableRows.length > 0) {
-                        // 结束表格
-                        result.push(buildHtmlTable(tableRows));
-                        tableRows = [];
-                        inTable = false;
-                    }
-                    result.push(line);
-                }
+
+        function sanitizeMarkdownHref(href) {
+            const value = String(href || '').trim();
+            if (/^(https?:\/\/|mailto:|\/|#)/i.test(value)) {
+                return escapeHtml(value);
             }
-            
-            // 处理末尾的表格
-            if (inTable && tableRows.length > 0) {
-                result.push(buildHtmlTable(tableRows));
-            }
-            
-            return result.join('\n');
+            return '#';
         }
-        
-        // 构建 HTML 表格
+
+        function isMarkdownTableStart(lines, index) {
+            if (index + 1 >= lines.length) return false;
+            return isMarkdownTableRow(lines[index]) && isMarkdownTableSeparator(lines[index + 1]);
+        }
+
+        function isMarkdownTableRow(line) {
+            const trimmed = (line || '').trim();
+            return trimmed.includes('|') && splitMarkdownTableRow(trimmed).length >= 2;
+        }
+
+        function isMarkdownTableSeparator(line) {
+            const trimmed = (line || '').trim();
+            if (!trimmed.includes('|')) return false;
+            const cells = splitMarkdownTableRow(trimmed);
+            return cells.length >= 2 && cells.every(cell => /^:?-{3,}:?$/.test(cell.trim()));
+        }
+
+        function splitMarkdownTableRow(row) {
+            let trimmed = String(row || '').trim();
+            if (trimmed.startsWith('|')) trimmed = trimmed.slice(1);
+            if (trimmed.endsWith('|')) trimmed = trimmed.slice(0, -1);
+            return trimmed.split('|').map(cell => cell.trim());
+        }
+
         function buildHtmlTable(rows) {
             if (rows.length === 0) return '';
-            
-            let html = '<table class="markdown-table">\n';
-            
-            // 表头
-            html += '<thead>\n<tr>\n';
-            for (const cell of rows[0]) {
-                html += `<th>${cell}</th>\n`;
-            }
-            html += '</tr>\n</thead>\n';
-            
-            // 表体
-            if (rows.length > 1) {
-                html += '<tbody>\n';
-                for (let i = 1; i < rows.length; i++) {
-                    html += '<tr>\n';
-                    for (const cell of rows[i]) {
-                        html += `<td>${cell}</td>\n`;
-                    }
-                    html += '</tr>\n';
-                }
-                html += '</tbody>\n';
-            }
-            
-            html += '</table>';
-            return html;
+
+            const headers = rows[0].map(cell => `<th>${formatInlineMarkdown(cell)}</th>`).join('');
+            const bodyRows = rows.slice(1).map(row => {
+                const cells = row.map(cell => `<td>${formatInlineMarkdown(cell)}</td>`).join('');
+                return `<tr>${cells}</tr>`;
+            }).join('');
+
+            return `<table class="markdown-table"><thead><tr>${headers}</tr></thead><tbody>${bodyRows}</tbody></table>`;
         }
         
         // 显示加载状态
