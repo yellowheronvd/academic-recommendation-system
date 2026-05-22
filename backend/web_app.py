@@ -220,6 +220,7 @@ async def search_stream(query: str = Form(...), session_id: str = Cookie(None)):
                 },
                 "search": {
                     "author_details": [],
+                    "llm_author_details": [],
                     "candidates": [],
                     "need_selection": False
                 },
@@ -452,7 +453,7 @@ async def search_stream(query: str = Form(...), session_id: str = Cookie(None)):
                         # 检查作者结果
                         search_state = session_data.state.get("search", {})
                         if search_state.get("author_details"):
-                            raw_authors = search_state.get("author_details", [])[:50]
+                            raw_authors = search_state.get("author_details", [])[:100]
                             authors_list = [map_author_for_frontend(a) for a in raw_authors]
                             route_state = session_data.state.get("route", {})
                             authors_data = {
@@ -696,7 +697,7 @@ async def resume_stream(query: str = Form(...), session_id: str = Cookie(None)):
                         # 检查作者结果
                         search_state = session_data.state.get("search", {})
                         if search_state.get("author_details"):
-                            raw_authors = search_state.get("author_details", [])[:50]
+                            raw_authors = search_state.get("author_details", [])[:100]
                             authors_list = [map_author_for_frontend(a) for a in raw_authors]
                             route_state = session_data.state.get("route", {})
                             authors_data = {

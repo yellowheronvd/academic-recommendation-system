@@ -1,6 +1,11 @@
 from typing import Optional
 
-from academic_author_search import author_search
+from academic_author_search import (
+    MAX_SIMILAR_AUTHORS,
+    RELATED_AUTHOR_PAPER_LIMIT,
+    TARGET_AUTHOR_PAPER_LIMIT,
+    author_search,
+)
 from database import db_connection
 
 
@@ -13,7 +18,9 @@ def _strip_scholar_prefix(scholar_id: str) -> str:
 def search_author_by_name(
     db_path: Optional[str] = None,
     author_name: str = "",
-    top_k: int = 5,
+    top_k: int = MAX_SIMILAR_AUTHORS,
+    target_paper_limit: int = TARGET_AUTHOR_PAPER_LIMIT,
+    related_paper_limit: int = RELATED_AUTHOR_PAPER_LIMIT,
     test_mode: bool = True,
 ) -> dict:
     """
@@ -74,6 +81,8 @@ def search_author_by_name(
                 db_path=db_path,
                 scholar_id=scholar_id_num,
                 top_k=top_k,
+                target_paper_limit=target_paper_limit,
+                related_paper_limit=related_paper_limit,
                 test_mode=test_mode,
             )
             return {
@@ -106,6 +115,8 @@ def search_author_by_name(
         db_path=db_path,
         scholar_id=scholar_id_num,
         top_k=top_k,
+        target_paper_limit=target_paper_limit,
+        related_paper_limit=related_paper_limit,
         test_mode=test_mode,
     )
     return {

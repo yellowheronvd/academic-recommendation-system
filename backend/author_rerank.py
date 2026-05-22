@@ -14,6 +14,7 @@ from database import cosine_similarity_score, db_connection
 
 load_dotenv()
 api_key = os.getenv("rerank_API_KEY")
+DEFAULT_MAX_AUTHORS = 100
 
 
 def normalize_rerank_scores(rerank_scores: Dict[int, float]) -> Dict[int, float]:
@@ -103,6 +104,7 @@ def author_rerank(
     db_path: Optional[str] = None,
     paper_results: List[Tuple] = None,
     original_query: str = None,
+    max_authors: Optional[int] = DEFAULT_MAX_AUTHORS,
 ) -> List[Dict]:
     """
     Rerank authors based on paper search results and scholar metadata.
@@ -249,6 +251,8 @@ def author_rerank(
             }
 
         sorted_authors = sorted(author_scores.values(), key=lambda x: x["score"], reverse=True)
+        if max_authors is not None:
+            sorted_authors = sorted_authors[:max(0, int(max_authors))]
 
         formatted_authors = []
         for author in sorted_authors:

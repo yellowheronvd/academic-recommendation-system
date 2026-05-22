@@ -3,6 +3,22 @@ from typing import List, Optional
 from database import cosine_similarity_score, db_connection
 
 
+MAX_SIMILAR_AUTHORS = 100
+TARGET_AUTHOR_PAPER_LIMIT = 100
+RELATED_AUTHOR_PAPER_LIMIT = 10
+
+
+def bounded_limit(value, default: int, maximum: int) -> int:
+    try:
+        limit = int(value)
+    except (TypeError, ValueError):
+        limit = default
+
+    if limit < 0:
+        return 0
+    return min(limit, maximum)
+
+
 def normalize_scholar_id(scholar_id: str) -> str:
     if scholar_id and not scholar_id.startswith("scholar_"):
         return f"scholar_{scholar_id}"
@@ -28,7 +44,7 @@ def resolve_scholar_to_author_int(db, scholar_id_input: str) -> Optional[int]:
     return None
 
 
-def get_author_papers(db, scholar_id: str, limit: int = 25):
+def get_author_papers(db, scholar_id: str, limit: int = TARGET_AUTHOR_PAPER_LIMIT):
     """Get papers for a scholar ordered by publish time."""
     scholar_id = normalize_scholar_id(scholar_id)
 
@@ -50,11 +66,24 @@ def get_author_papers(db, scholar_id: str, limit: int = 25):
 def author_search(
     db_path: Optional[str] = None,
     scholar_id: str = None,
-    top_k: int = 5,
+    top_k: int = MAX_SIMILAR_AUTHORS,
+    target_paper_limit: int = TARGET_AUTHOR_PAPER_LIMIT,
+    related_paper_limit: int = RELATED_AUTHOR_PAPER_LIMIT,
     test_mode: bool = True,
 ) -> List[dict]:
     """Search for scholars similar to a given scholar using pgvector cosine distance."""
     scholar_id = normalize_scholar_id(scholar_id)
+    author_limit = bounded_limit(top_k, MAX_SIMILAR_AUTHORS, MAX_SIMILAR_AUTHORS)
+    target_paper_limit = bounded_limit(
+        target_paper_limit,
+        TARGET_AUTHOR_PAPER_LIMIT,
+        TARGET_AUTHOR_PAPER_LIMIT,
+    )
+    related_paper_limit = bounded_limit(
+        related_paper_limit,
+        RELATED_AUTHOR_PAPER_LIMIT,
+        RELATED_AUTHOR_PAPER_LIMIT,
+    )
 
     with db_connection(db_path) as db:
         def search_similar_authors(target_scholar_id: str, limit: int = 25):
@@ -97,7 +126,7 @@ def author_search(
                 )
                 return cur.fetchall()
 
-        search_results = search_similar_authors(scholar_id, limit=top_k)
+        search_results = search_similar_authors(scholar_id, limit=author_limit)
 
         formatted_authors = []
         for i, row in enumerate(search_results):
@@ -110,25 +139,26 @@ def author_search(
                 "department": department,
                 "id": scholar_id_result.split("_")[-1],
                 "total_paper_count": paper_count,
-                "paper_count_in_results": paper_count,
+                "paper_count_in_results": 0,
                 "llm_explain": llm_explain,
                 "search_score": round(cosine_similarity_score(distance), 4),
                 "related_papers": [],
             }
 
-            if i == 0:
-                papers = get_author_papers(db, scholar_id_result)
-                formatted_author["related_papers"] = [
-                    {
-                        "title": paper[1],
-                        "venue": paper[2],
-                        "keywords": paper[3],
-                        "publish_time": paper[4],
-                        "similarity_score": 1.0,
-                        "authors": paper[5],
-                    }
-                    for paper in papers
-                ]
+            paper_limit = target_paper_limit if i == 0 else related_paper_limit
+            papers = get_author_papers(db, scholar_id_result, limit=paper_limit) if paper_limit else []
+            formatted_author["related_papers"] = [
+                {
+                    "title": paper[1],
+                    "venue": paper[2],
+                    "keywords": paper[3],
+                    "publish_time": paper[4],
+                    "similarity_score": 1.0,
+                    "authors": paper[5],
+                }
+                for paper in papers
+            ]
+            formatted_author["paper_count_in_results"] = len(formatted_author["related_papers"])
 
             formatted_authors.append(formatted_author)
 
