@@ -13,6 +13,7 @@
         
         :root {
             --td-bg-color-container: #ffffff;
+            --td-bg-color-container-hover: #f3f4f6;
             --td-bg-color-secondarycontainer: #f8f9fa;
             --td-bg-color-page: #f5f7fa;
             --td-bg-color-sidebar: #ffffff;
@@ -502,7 +503,55 @@
         
         /* 最终答案 */
         .answer-event {
-            padding: 8px 0;
+            padding: 10px 0 4px;
+        }
+
+        .runtime-event {
+            min-height: 24px;
+        }
+
+        .answer-runtime {
+            display: inline-flex;
+            align-items: center;
+            gap: 7px;
+            color: var(--td-text-color-secondary);
+            font-size: 13px;
+            line-height: 1.4;
+            margin: 2px 0 8px;
+        }
+
+        .runtime-dot {
+            width: 7px;
+            height: 7px;
+            border-radius: 999px;
+            background-color: var(--td-brand-color);
+            animation: runtimePulse 1.2s ease-in-out infinite;
+        }
+
+        .answer-runtime.completed .runtime-dot {
+            background-color: var(--td-success-color);
+            animation: none;
+        }
+
+        .answer-runtime.stopped .runtime-dot {
+            background-color: var(--td-warning-color);
+            animation: none;
+        }
+
+        .answer-runtime.error .runtime-dot {
+            background-color: var(--td-error-color);
+            animation: none;
+        }
+
+        @keyframes runtimePulse {
+            0%, 100% {
+                opacity: 0.35;
+                transform: scale(0.85);
+            }
+            50% {
+                opacity: 1;
+                transform: scale(1);
+            }
         }
         
         .answer-content {
@@ -609,30 +658,45 @@
         
         .answer-toolbar {
             display: flex;
-            gap: 8px;
-            margin-top: 12px;
-            padding-top: 12px;
-            border-top: 1px solid var(--td-component-stroke);
+            align-items: center;
+            gap: 4px;
+            margin-top: 10px;
+            color: var(--td-text-color-secondary);
         }
         
         .toolbar-button {
-            padding: 6px 12px;
-            border: 1px solid var(--td-component-border);
-            border-radius: 6px;
-            background-color: var(--td-bg-color-container);
+            min-height: 32px;
+            padding: 6px 9px;
+            border: none;
+            border-radius: 8px;
+            background-color: transparent;
             color: var(--td-text-color-secondary);
             font-size: 13px;
             cursor: pointer;
             transition: all 0.2s;
             display: flex;
             align-items: center;
-            gap: 4px;
+            gap: 6px;
+        }
+
+        .toolbar-button svg {
+            width: 16px;
+            height: 16px;
+            flex-shrink: 0;
         }
         
         .toolbar-button:hover {
-            background-color: var(--td-bg-color-secondarycontainer);
-            border-color: var(--td-brand-color);
-            color: var(--td-brand-color);
+            background-color: var(--td-bg-color-container-hover);
+            color: var(--td-text-color-primary);
+        }
+
+        .toolbar-button.copied {
+            background-color: #ecfdf5;
+            color: var(--td-success-color);
+        }
+
+        .answer-markdown-source {
+            display: none;
         }
         
         /* 输入区域 */
@@ -1087,7 +1151,9 @@
             search: `<svg class="action-title-icon" viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg"><circle cx="9" cy="9" r="6" stroke="currentColor" stroke-width="1.5"/><path d="M14 14L18 18" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>`,
             chevronDown: `<svg width="16" height="16" viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M5 8L10 13L15 8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
             chevronUp: `<svg width="16" height="16" viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M5 12L10 7L15 12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
-            agent: `<svg width="20" height="20" viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M10 2L12.5 7.5L18 8L14 12L15 17.5L10 15L5 17.5L6 12L2 8L7.5 7.5L10 2Z" stroke="#4361ee" stroke-width="1.5" stroke-linejoin="round"/></svg>`
+            agent: `<svg width="20" height="20" viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M10 2L12.5 7.5L18 8L14 12L15 17.5L10 15L5 17.5L6 12L2 8L7.5 7.5L10 2Z" stroke="#4361ee" stroke-width="1.5" stroke-linejoin="round"/></svg>`,
+            copy: `<svg viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg"><rect x="7" y="6" width="9" height="11" rx="2" stroke="currentColor" stroke-width="1.5"/><path d="M4 13V5C4 3.89543 4.89543 3 6 3H12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>`,
+            download: `<svg viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M10 3V12M10 12L6.5 8.5M10 12L13.5 8.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 15.5H16" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>`
         };
         
         // 初始化会话
@@ -1361,7 +1427,7 @@
         // 重命名对话
         function renameConversation(sessionId, event) {
             event.stopPropagation();
-            const itemElement = event.target.closest('.conversation-item');
+            const itemElement = closestElement(event.target, '.conversation-item');
             const contentElement = itemElement.querySelector('.conversation-content');
             const item = conversationHistory.find(i => i.id === sessionId);
             if (!item) return;
@@ -1560,6 +1626,294 @@
             div.textContent = text;
             return div.innerHTML;
         }
+
+        function closestElement(element, selector) {
+            while (element && element.nodeType === 1) {
+                if (element.matches && element.matches(selector)) {
+                    return element;
+                }
+                element = element.parentElement;
+            }
+            return null;
+        }
+
+        function formatElapsedTime(milliseconds) {
+            const totalSeconds = Math.max(0, Number(milliseconds) || 0) / 1000;
+            if (totalSeconds < 60) {
+                return `${totalSeconds < 10 ? totalSeconds.toFixed(1) : Math.round(totalSeconds)} 秒`;
+            }
+            const minutes = Math.floor(totalSeconds / 60);
+            const seconds = Math.round(totalSeconds % 60);
+            return `${minutes} 分 ${seconds} 秒`;
+        }
+
+        function getRuntimeElement(container) {
+            return container ? container.querySelector('.answer-runtime') : null;
+        }
+
+        function ensureRuntimeElement(container) {
+            let runtime = getRuntimeElement(container);
+            if (runtime) return runtime;
+
+            const runtimeEvent = document.createElement('div');
+            runtimeEvent.className = 'event-item runtime-event';
+            runtimeEvent.innerHTML = `
+                <div class="answer-runtime running">
+                    <span class="runtime-dot"></span>
+                    <span class="runtime-text">正在思考 · 0.0 秒</span>
+                </div>
+            `;
+            container.appendChild(runtimeEvent);
+            return runtimeEvent.querySelector('.answer-runtime');
+        }
+
+        function placeRuntimeBeforeAnswer(container, answerEvent) {
+            const runtimeEvent = container ? container.querySelector('.runtime-event') : null;
+            if (runtimeEvent && answerEvent && runtimeEvent.nextSibling !== answerEvent) {
+                container.insertBefore(runtimeEvent, answerEvent);
+            }
+        }
+
+        function updateRuntimeText(container, status, elapsedMs) {
+            const runtime = ensureRuntimeElement(container);
+            const text = runtime.querySelector('.runtime-text');
+            runtime.className = `answer-runtime ${status || 'running'}`;
+
+            const elapsedLabel = formatElapsedTime(elapsedMs);
+            if (status === 'completed') {
+                text.textContent = `已完成 · 用时 ${elapsedLabel}`;
+            } else if (status === 'stopped') {
+                text.textContent = `已停止 · 用时 ${elapsedLabel}`;
+            } else if (status === 'error') {
+                text.textContent = `已结束 · 用时 ${elapsedLabel}`;
+            } else {
+                text.textContent = `正在思考 · ${elapsedLabel}`;
+            }
+        }
+
+        function startRuntimeTracker(container) {
+            if (!container) return;
+            container._runtimeStartedAt = Date.now();
+            updateRuntimeText(container, 'running', 0);
+            if (container._runtimeTimer) {
+                clearInterval(container._runtimeTimer);
+            }
+            container._runtimeTimer = setInterval(() => {
+                updateRuntimeText(container, 'running', Date.now() - container._runtimeStartedAt);
+            }, 200);
+        }
+
+        function finishRuntimeTracker(container, elapsedMs, status) {
+            if (!container) return;
+            if (container._runtimeTimer) {
+                clearInterval(container._runtimeTimer);
+                container._runtimeTimer = null;
+            }
+
+            let finalElapsed = Number(elapsedMs);
+            if (!isFinite(finalElapsed)) {
+                const startedAt = container._runtimeStartedAt || Date.now();
+                finalElapsed = Date.now() - startedAt;
+            }
+            updateRuntimeText(container, status || 'completed', finalElapsed);
+        }
+
+        function buildAnswerToolbarHtml() {
+            return `
+                <textarea class="answer-markdown-source" hidden readonly></textarea>
+                <div class="answer-toolbar" aria-label="答案操作">
+                    <button type="button" class="toolbar-button" data-answer-action="copy" title="复制答案">
+                        ${icons.copy}
+                        <span>复制</span>
+                    </button>
+                    <button type="button" class="toolbar-button" data-answer-action="save" title="保存为 Markdown">
+                        ${icons.download}
+                        <span>保存为 Markdown</span>
+                    </button>
+                </div>
+            `;
+        }
+
+        function findAnswerEventFromButton(button) {
+            return closestElement(button, '.answer-event');
+        }
+
+        function getAnswerMarkdown(button) {
+            const answerEvent = findAnswerEventFromButton(button);
+            if (!answerEvent) return '';
+
+            const source = answerEvent.querySelector('.answer-markdown-source');
+            if (source && typeof source.value === 'string' && source.value) {
+                return source.value;
+            }
+
+            if (answerEvent.dataset && answerEvent.dataset.markdown) {
+                return answerEvent.dataset.markdown;
+            }
+
+            const content = answerEvent.querySelector('.answer-content');
+            return content ? content.innerText : '';
+        }
+
+        function fallbackCopyText(text) {
+            const textarea = document.createElement('textarea');
+            textarea.value = text;
+            textarea.setAttribute('readonly', '');
+            textarea.style.position = 'fixed';
+            textarea.style.left = '-9999px';
+            document.body.appendChild(textarea);
+            textarea.select();
+            try {
+                document.execCommand('copy');
+            } finally {
+                document.body.removeChild(textarea);
+            }
+        }
+
+        function copyTextToClipboard(text) {
+            if (navigator.clipboard && window.isSecureContext) {
+                return navigator.clipboard.writeText(text);
+            }
+            fallbackCopyText(text);
+            return Promise.resolve();
+        }
+
+        function markButtonCopied(button) {
+            const label = button.querySelector('span');
+            const previousText = label ? label.textContent : '';
+            button.classList.add('copied');
+            if (label) label.textContent = '已复制';
+            setTimeout(() => {
+                button.classList.remove('copied');
+                if (label) label.textContent = previousText || '复制';
+            }, 1400);
+        }
+
+        function copyAnswer(button) {
+            const markdown = getAnswerMarkdown(button);
+            copyTextToClipboard(markdown).then(() => {
+                markButtonCopied(button);
+            }).catch(() => {
+                fallbackCopyText(markdown);
+                markButtonCopied(button);
+            });
+        }
+
+        function stripMarkdownForFilename(text) {
+            return String(text || '')
+                .replace(/<[^>]+>/g, '')
+                .replace(/!\[([^\]]*)\]\([^)]+\)/g, '$1')
+                .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+                .replace(/`([^`]+)`/g, '$1')
+                .replace(/[*_~>#|]/g, '')
+                .replace(/\s+/g, ' ')
+                .trim();
+        }
+
+        function sanitizeFilename(name) {
+            let value = stripMarkdownForFilename(name)
+                .replace(/[\\/:*?"<>|]/g, ' ')
+                .replace(/[\x00-\x1f]/g, ' ')
+                .replace(/\s+/g, ' ')
+                .trim()
+                .replace(/[. ]+$/g, '');
+
+            if (!value) {
+                value = '学术推荐回答';
+            }
+
+            const reservedNames = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+            if (reservedNames.test(value)) {
+                value = `${value}-回答`;
+            }
+
+            return value.slice(0, 90);
+        }
+
+        function getMarkdownTitle(markdown, button) {
+            const lines = String(markdown || '').replace(/\r\n?/g, '\n').split('\n');
+
+            for (const line of lines) {
+                const match = line.match(/^\s*#\s+(.+?)\s*#*\s*$/);
+                if (match && match[1]) {
+                    return sanitizeFilename(match[1]);
+                }
+            }
+
+            for (const line of lines) {
+                const match = line.match(/^\s*#{2,6}\s+(.+?)\s*#*\s*$/);
+                if (match && match[1]) {
+                    return sanitizeFilename(match[1]);
+                }
+            }
+
+            const answerEvent = findAnswerEventFromButton(button);
+            const heading = answerEvent ? answerEvent.querySelector('.answer-content h1, .answer-content h2, .answer-content h3') : null;
+            if (heading && heading.textContent) {
+                return sanitizeFilename(heading.textContent);
+            }
+
+            const firstTextLine = lines.find(line => stripMarkdownForFilename(line));
+            return sanitizeFilename(firstTextLine || '学术推荐回答');
+        }
+
+        function buildMarkdownFilename(markdown, button) {
+            return `${getMarkdownTitle(markdown, button)}.md`;
+        }
+
+        function downloadMarkdownFallback(markdown, filename) {
+            const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8' });
+            const url = URL.createObjectURL(blob);
+            const link = document.createElement('a');
+            link.href = url;
+            link.download = filename;
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+            setTimeout(() => URL.revokeObjectURL(url), 0);
+        }
+
+        async function saveAnswerMarkdown(button) {
+            const markdown = getAnswerMarkdown(button);
+            const filename = buildMarkdownFilename(markdown, button);
+
+            if (window.showSaveFilePicker) {
+                try {
+                    const fileHandle = await window.showSaveFilePicker({
+                        suggestedName: filename,
+                        types: [{
+                            description: 'Markdown 文件',
+                            accept: {
+                                'text/markdown': ['.md']
+                            }
+                        }]
+                    });
+                    const writable = await fileHandle.createWritable();
+                    await writable.write(new Blob([markdown], { type: 'text/markdown;charset=utf-8' }));
+                    await writable.close();
+                    return;
+                } catch (error) {
+                    if (error && error.name === 'AbortError') {
+                        return;
+                    }
+                    console.warn('Save picker unavailable, falling back to browser download:', error);
+                }
+            }
+
+            downloadMarkdownFallback(markdown, filename);
+        }
+
+        document.addEventListener('click', function(event) {
+            const button = closestElement(event.target, '[data-answer-action]');
+            if (!button) return;
+
+            const action = button.getAttribute('data-answer-action');
+            if (action === 'copy') {
+                copyAnswer(button);
+            } else if (action === 'save') {
+                saveAnswerMarkdown(button);
+            }
+        });
         
         // 生成唯一消息ID
         function generateMessageId() {
@@ -1628,7 +1982,7 @@
         // 保存工具调用历史
         function saveToolCallHistory(container) {
             // 获取完整的工具调用历史HTML
-            const assistantWrapper = container.closest('.assistant-message-wrapper');
+            const assistantWrapper = closestElement(container, '.assistant-message-wrapper');
             const fullContent = assistantWrapper.innerHTML;
             const messageId = assistantWrapper.dataset.messageId || generateMessageId();
             
@@ -1683,6 +2037,9 @@
                         currentStream.cancel();
                         currentStream = null;
                     }
+                    const containers = document.querySelectorAll('.streaming-steps-container');
+                    const activeContainer = containers.length ? containers[containers.length - 1] : null;
+                    finishRuntimeTracker(activeContainer, null, 'stopped');
                     
                     // 重置状态
                     isReplying = false;
@@ -1705,6 +2062,9 @@
                 document.getElementById('stopButton').style.display = 'none';
                 document.getElementById('sendButton').style.display = 'flex';
                 document.getElementById('sendButton').disabled = false;
+                const containers = document.querySelectorAll('.streaming-steps-container');
+                const activeContainer = containers.length ? containers[containers.length - 1] : null;
+                finishRuntimeTracker(activeContainer, null, 'stopped');
                 const stopButton = document.getElementById('stopButton');
                 stopButton.innerHTML = '<svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><rect x="5" y="5" width="6" height="6" rx="1" /></svg> 停止';
                 stopButton.disabled = false;
@@ -1994,7 +2354,7 @@
         }
         
         // 添加最终答案
-        function addAnswer(container, content) {
+        function addAnswer(container, content, elapsedMs) {
             // 移除现有的答案
             const existingAnswer = container.querySelector('.answer-event');
             if (existingAnswer) {
@@ -2007,9 +2367,24 @@
             answerEvent.innerHTML = `
                 <div class="answer-event">
                     <div class="answer-content">${formattedContent}</div>
+                    ${buildAnswerToolbarHtml()}
                 </div>
             `;
             container.appendChild(answerEvent);
+
+            const answerBlock = answerEvent.querySelector('.answer-event');
+            const markdownSource = answerEvent.querySelector('.answer-markdown-source');
+            if (markdownSource) {
+                markdownSource.value = content || '';
+            }
+            if (answerBlock && answerBlock.dataset) {
+                answerBlock.dataset.markdown = content || '';
+            }
+
+            if (elapsedMs !== undefined && elapsedMs !== null) {
+                finishRuntimeTracker(container, elapsedMs, 'completed');
+            }
+            placeRuntimeBeforeAnswer(container, answerEvent);
             
             scrollToBottom();
         }
@@ -2267,6 +2642,7 @@
                 
                 // 添加助手消息容器
                 const streamingContainer = addAssistantMessage();
+                startRuntimeTracker(streamingContainer);
                 
                 // 显示加载状态
                 showLoading(streamingContainer);
@@ -2278,75 +2654,148 @@
         
         // 发送流式请求
         function sendStreamRequest(message, streamingContainer) {
-            // 使用 fetch API 发送请求，而不是 FormData，因为后端需要的是表单参数
-            fetch('/intelligent/search/stream', {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/x-www-form-urlencoded',
-                },
-                body: `query=${encodeURIComponent(message)}&session_id=${encodeURIComponent(currentSessionId)}`
-            }).then(response => {
-                if (!response.ok) {
-                    throw new Error('Network response was not ok: ' + response.status);
-                }
-                
-                const reader = response.body.getReader();
-                const decoder = new TextDecoder();
-                let buffer = '';
-                
-                // 存储当前流，用于停止功能
-                currentStream = {
-                    cancel: () => reader.cancel()
-                };
-                
-                reader.read().then(function processChunk({ done, value }) {
-                    if (done) {
-                        if (buffer.length) {
-                            processBuffer(buffer);
-                            buffer = '';
-                        }
-                        isReplying = false;
-                        document.getElementById('stopButton').style.display = 'none';
-                        document.getElementById('sendButton').style.display = 'flex';
-                        hideLoading();
-                        return;
-                    }
-                    
-                    buffer += decoder.decode(value, { stream: true });
-                    
-                    const parts = buffer.split('\n\n');
-                    buffer = parts.pop();
-                    
-                    parts.forEach(eventText => {
-                        processBuffer(eventText);
-                    });
-                    
-                    return reader.read().then(processChunk);
-                });
-                
-                function processBuffer(text) {
-                    const lines = text.split('\n');
-                    let dataStr = '';
-                    lines.forEach(line => {
-                        if (line.startsWith('data: ')) {
-                            dataStr += line.substring(6);
-                        }
-                    });
-                    if (dataStr) {
-                        try {
-                            const data = JSON.parse(dataStr);
-                            handleStreamData(data, streamingContainer);
-                        } catch (e) {
-                            console.error('Error parsing JSON from SSE event:', e, dataStr);
-                        }
-                    }
-                }
-            }).catch(error => {
-                console.error('Error:', error);
+            const body = `query=${encodeURIComponent(message)}&session_id=${encodeURIComponent(currentSessionId)}`;
+            const endpoint = '/intelligent/search/stream';
+            let buffer = '';
+
+            function finishRequestUi(status, elapsedMs) {
                 isReplying = false;
                 document.getElementById('stopButton').style.display = 'none';
                 document.getElementById('sendButton').style.display = 'flex';
+                document.getElementById('sendButton').disabled = false;
                 hideLoading();
+                if (status) {
+                    finishRuntimeTracker(streamingContainer, elapsedMs, status);
+                }
+            }
+
+            function processBuffer(text) {
+                const lines = text.split('\n');
+                let dataStr = '';
+                lines.forEach(line => {
+                    if (line.startsWith('data: ')) {
+                        dataStr += line.substring(6);
+                    }
+                });
+                if (dataStr) {
+                    try {
+                        const data = JSON.parse(dataStr);
+                        handleStreamData(data, streamingContainer);
+                    } catch (e) {
+                        console.error('Error parsing JSON from SSE event:', e, dataStr);
+                    }
+                }
+            }
+
+            function processChunkText(chunkText) {
+                buffer += chunkText;
+                const parts = buffer.split('\n\n');
+                buffer = parts.pop();
+                parts.forEach(eventText => {
+                    processBuffer(eventText);
+                });
+            }
+
+            function flushBuffer() {
+                if (buffer.length) {
+                    processBuffer(buffer);
+                    buffer = '';
+                }
+            }
+
+            function streamWithXhr() {
+                return new Promise((resolve, reject) => {
+                    const xhr = new XMLHttpRequest();
+                    let seenLength = 0;
+                    xhr.open('POST', endpoint, true);
+                    xhr.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded');
+
+                    currentStream = {
+                        cancel: () => xhr.abort()
+                    };
+
+                    xhr.onprogress = function() {
+                        if (xhr.status && xhr.status >= 400) return;
+                        const chunk = xhr.responseText.substring(seenLength);
+                        seenLength = xhr.responseText.length;
+                        if (chunk) {
+                            processChunkText(chunk);
+                        }
+                    };
+
+                    xhr.onload = function() {
+                        if (xhr.status >= 200 && xhr.status < 300) {
+                            const chunk = xhr.responseText.substring(seenLength);
+                            if (chunk) {
+                                processChunkText(chunk);
+                            }
+                            flushBuffer();
+                            finishRequestUi();
+                            resolve();
+                        } else {
+                            reject(new Error('Network response was not ok: ' + xhr.status));
+                        }
+                    };
+
+                    xhr.onerror = function() {
+                        reject(new Error('Network response was not ok'));
+                    };
+
+                    xhr.onabort = function() {
+                        resolve();
+                    };
+
+                    xhr.send(body);
+                });
+            }
+
+            function streamWithFetch() {
+                return fetch(endpoint, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/x-www-form-urlencoded',
+                    },
+                    body: body
+                }).then(response => {
+                    if (!response.ok) {
+                        throw new Error('Network response was not ok: ' + response.status);
+                    }
+                    if (!response.body || !response.body.getReader || typeof TextDecoder === 'undefined') {
+                        throw new Error('当前浏览器不支持 fetch 流式读取');
+                    }
+                    
+                    const reader = response.body.getReader();
+                    const decoder = new TextDecoder();
+                    
+                    currentStream = {
+                        cancel: () => reader.cancel()
+                    };
+                    
+                    return reader.read().then(function processChunk(result) {
+                        if (result.done) {
+                            flushBuffer();
+                            finishRequestUi();
+                            return;
+                        }
+                        
+                        processChunkText(decoder.decode(result.value, { stream: true }));
+                        return reader.read().then(processChunk);
+                    });
+                });
+            }
+
+            const supportsFetchStream = typeof fetch === 'function' &&
+                typeof ReadableStream !== 'undefined' &&
+                typeof TextDecoder !== 'undefined' &&
+                typeof Response !== 'undefined' &&
+                Response.prototype &&
+                ('body' in Response.prototype);
+            const preferXhrStream = /firefox/i.test(navigator.userAgent) || !supportsFetchStream;
+
+            const streamPromise = preferXhrStream ? streamWithXhr() : streamWithFetch();
+            streamPromise.catch(error => {
+                console.error('Error:', error);
+                finishRequestUi('error');
                 
                 const errorMessage = document.createElement('div');
                 errorMessage.className = 'error-message';
@@ -2381,8 +2830,10 @@
             
             // 按 iteration 和 timestamp 排序，确保正确的执行顺序
             const sortedSteps = [...stepsData].sort((a, b) => {
-                if (a.iteration !== b.iteration) {
-                    return a.iteration - b.iteration;
+                const aIteration = typeof a.iteration === 'number' ? a.iteration : 999999;
+                const bIteration = typeof b.iteration === 'number' ? b.iteration : 999999;
+                if (aIteration !== bIteration) {
+                    return aIteration - bIteration;
                 }
                 return (a.timestamp || 0) - (b.timestamp || 0);
             });
@@ -2443,7 +2894,7 @@
                     case 'final_answer':
                         // 最终回答步骤
                         if (step.content) {
-                            addAnswer(container, step.content);
+                            addAnswer(container, step.content, step.elapsed_ms);
                         }
                         break;
                 }
@@ -2462,14 +2913,14 @@
                 case 'thinking':
                     hideLoading();
                     // 使用 data.tool_data 或 data.content 作为思考内容
-                    const thoughtContent = data.tool_data?.thought || data.content;
+                    const thoughtContent = (data.tool_data && data.tool_data.thought) || data.content;
                     addThinkingStep(streamingContainer, thoughtContent, data.event_id || 'thinking-' + Date.now());
                     break;
                     
                 case 'reflection':
                     hideLoading();
                     // 使用 data.tool_data 或 data.content 作为反思内容
-                    const reflectionContent = data.tool_data?.reflection || data.content;
+                    const reflectionContent = (data.tool_data && data.tool_data.reflection) || data.content;
                     addReflectionStep(streamingContainer, reflectionContent, data.event_id || 'reflection-' + Date.now());
                     break;
                     
@@ -2488,13 +2939,14 @@
                 case 'answer':
                     hideLoading();
                     hasAnswerStarted = true;
-                    addAnswer(streamingContainer, data.content);
+                    addAnswer(streamingContainer, data.content, data.elapsed_ms);
                     break;
                     
                 case 'complete':
                     {
                         hideLoading();
                         isReplying = false;
+                        finishRuntimeTracker(streamingContainer, data.elapsed_ms, 'completed');
                         document.getElementById('sendButton').disabled = false;
                         // 消息完成后，不需要重新加载整个会话历史
                         // 因为我们已经在实时更新当前消息，只需确保当前消息完成即可
@@ -2505,6 +2957,7 @@
                     {
                         hideLoading();
                         isReplying = false;
+                        finishRuntimeTracker(streamingContainer, data.elapsed_ms, 'stopped');
                         // 消息停止后，不需要重新加载整个会话历史
                         // 因为我们已经在实时更新当前消息，只需确保当前消息停止即可
                     }
@@ -2514,6 +2967,7 @@
                     {
                         hideLoading();
                         isReplying = false;
+                        finishRuntimeTracker(streamingContainer, data.elapsed_ms, 'error');
                         document.getElementById('sendButton').disabled = false;
                         
                         const errorMessage = document.createElement('div');

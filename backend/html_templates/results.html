@@ -969,71 +969,141 @@
             
             // 确定使用哪个端点
             const endpoint = isInterrupted ? '/resume/stream' : '/search/stream';
-            
-            // 创建流式请求
-            fetch(endpoint, {
-                method: 'POST',
-                body: formData,
-                credentials: 'include'
-            }).then(response => {
-                if (!response.ok) {
-                    throw new Error('Network response was not ok');
-                }
-                
-                const reader = response.body.getReader();
-                const decoder = new TextDecoder();
-                let buffer = '';
 
-                reader.read().then(function processChunk({ done, value }) {
-                    if (done) {
-                        // 处理残留缓冲区
-                        if (buffer.length) {
-                            processBuffer(buffer);
-                            buffer = '';
-                        }
-                        document.getElementById('sendButton').disabled = false;
-                        document.getElementById('newChatButton').disabled = false;
-                        isInterrupted = false;
-                        stopSearchTimer();
-                        return;
-                    }
+            let buffer = '';
 
-                    // 解码并追加到缓冲区
-                    buffer += decoder.decode(value, { stream: true });
-
-                    // SSE 事件以 "\n\n" 分隔，先分割完整事件，保留残留
-                    const parts = buffer.split('\n\n');
-                    buffer = parts.pop(); // 最后一段可能是不完整的，保留到下一次
-
-                    parts.forEach(eventText => {
-                        processBuffer(eventText);
-                    });
-
-                    return reader.read().then(processChunk);
-                });
-
-                function processBuffer(text) {
-                    const lines = text.split('\n');
-                    let dataStr = '';
-                    lines.forEach(line => {
-                        if (line.startsWith('data: ')) {
-                            dataStr += line.substring(6);
-                        }
-                    });
-                    if (dataStr) {
-                        try {
-                            const data = JSON.parse(dataStr);
-                            handleStreamData(data);
-                        } catch (e) {
-                            console.error('Error parsing JSON from SSE event:', e, dataStr);
-                        }
-                    }
-                }
-            }).catch(error => {
-                console.error('Error:', error);
+            function finishRequestUi() {
                 document.getElementById('sendButton').disabled = false;
                 document.getElementById('newChatButton').disabled = false;
+                isInterrupted = false;
                 stopSearchTimer();
+            }
+
+            function processBuffer(text) {
+                const lines = text.split('\n');
+                let dataStr = '';
+                lines.forEach(line => {
+                    if (line.startsWith('data: ')) {
+                        dataStr += line.substring(6);
+                    }
+                });
+                if (dataStr) {
+                    try {
+                        const data = JSON.parse(dataStr);
+                        handleStreamData(data);
+                    } catch (e) {
+                        console.error('Error parsing JSON from SSE event:', e, dataStr);
+                    }
+                }
+            }
+
+            function processChunkText(chunkText) {
+                buffer += chunkText;
+                const parts = buffer.split('\n\n');
+                buffer = parts.pop();
+                parts.forEach(eventText => {
+                    processBuffer(eventText);
+                });
+            }
+
+            function flushBuffer() {
+                if (buffer.length) {
+                    processBuffer(buffer);
+                    buffer = '';
+                }
+            }
+
+            function streamWithXhr() {
+                return new Promise((resolve, reject) => {
+                    const xhr = new XMLHttpRequest();
+                    let seenLength = 0;
+                    xhr.open('POST', endpoint, true);
+                    xhr.withCredentials = true;
+
+                    currentStream = {
+                        cancel: () => xhr.abort()
+                    };
+
+                    xhr.onprogress = function() {
+                        if (xhr.status && xhr.status >= 400) return;
+                        const chunk = xhr.responseText.substring(seenLength);
+                        seenLength = xhr.responseText.length;
+                        if (chunk) {
+                            processChunkText(chunk);
+                        }
+                    };
+
+                    xhr.onload = function() {
+                        if (xhr.status >= 200 && xhr.status < 300) {
+                            const chunk = xhr.responseText.substring(seenLength);
+                            if (chunk) {
+                                processChunkText(chunk);
+                            }
+                            flushBuffer();
+                            finishRequestUi();
+                            resolve();
+                        } else {
+                            reject(new Error('Network response was not ok'));
+                        }
+                    };
+
+                    xhr.onerror = function() {
+                        reject(new Error('Network response was not ok'));
+                    };
+
+                    xhr.onabort = function() {
+                        resolve();
+                    };
+
+                    xhr.send(formData);
+                });
+            }
+
+            function streamWithFetch() {
+                return fetch(endpoint, {
+                    method: 'POST',
+                    body: formData,
+                    credentials: 'include'
+                }).then(response => {
+                    if (!response.ok) {
+                        throw new Error('Network response was not ok');
+                    }
+                    if (!response.body || !response.body.getReader || typeof TextDecoder === 'undefined') {
+                        throw new Error('当前浏览器不支持 fetch 流式读取');
+                    }
+                    
+                    const reader = response.body.getReader();
+                    const decoder = new TextDecoder();
+
+                    currentStream = {
+                        cancel: () => reader.cancel()
+                    };
+
+                    return reader.read().then(function processChunk(result) {
+                        if (result.done) {
+                            flushBuffer();
+                            finishRequestUi();
+                            return;
+                        }
+
+                        processChunkText(decoder.decode(result.value, { stream: true }));
+                        return reader.read().then(processChunk);
+                    });
+                });
+            }
+
+            const supportsFetchStream = typeof fetch === 'function' &&
+                typeof ReadableStream !== 'undefined' &&
+                typeof TextDecoder !== 'undefined' &&
+                typeof Response !== 'undefined' &&
+                Response.prototype &&
+                ('body' in Response.prototype);
+            const preferXhrStream = /firefox/i.test(navigator.userAgent) || !supportsFetchStream;
+            const streamPromise = preferXhrStream ? streamWithXhr() : streamWithFetch();
+
+            streamPromise.catch(error => {
+                console.error('Error:', error);
+                finishRequestUi();
                 addMessage('assistant', `抱歉，处理您的请求时出现错误：${error.message}，请尝试更换服务器访问`);
             });
         }

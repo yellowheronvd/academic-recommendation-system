@@ -2,7 +2,6 @@ from typing import TypedDict, List, Optional, Literal , Annotated
 from langchain_core.messages import HumanMessage, SystemMessage, AIMessage
 from langchain.chat_models import init_chat_model
 from langgraph.graph.message import add_messages
-import copy
 import os
 from langgraph.graph import StateGraph, END
 from langgraph.types import interrupt, Command
@@ -21,14 +20,6 @@ from intent_detect import intent_detect
 os.environ["LANGCHAIN_TRACING_V2"] = "true"
 os.environ["LANGCHAIN_API_KEY"] = os.getenv("langchain_API_KEY")
 
-FRONTEND_AUTHOR_LIMIT = 100
-FRONTEND_TARGET_AUTHOR_PAPER_LIMIT = 100
-FRONTEND_RELATED_AUTHOR_PAPER_LIMIT = 10
-FIELD_SEARCH_FRONTEND_PAPER_TOP_K = 1000
-FIELD_SEARCH_LLM_PAPER_TOP_K = 200
-LLM_AUTHOR_TOP_K = 10
-LLM_TARGET_AUTHOR_PAPER_LIMIT = 25
-
 class ConversationState(TypedDict):
     """对话相关状态。"""
     messages: Annotated[list, add_messages]
@@ -43,7 +34,6 @@ class RouteState(TypedDict):
 class SearchState(TypedDict):
     """搜索相关状态。"""
     author_details: List[dict]  # 作者详细信息列表（包含论文信息）
-    llm_author_details: List[dict]
     candidates: List[dict]  # 候选作者列表（用于重名情况）
     need_selection: bool  # 是否需要用户选择
 
@@ -96,37 +86,7 @@ def ensure_llms_initialized():
 llm1 = None
 llm2 = None
 llm3 = None
-
-
-def build_author_lookup_llm_details(author_details: List[dict]) -> List[dict]:
-    """Keep author lookup context at the old size even when frontend data grows."""
-    llm_details = copy.deepcopy((author_details or [])[:LLM_AUTHOR_TOP_K])
-
-    for index, author in enumerate(llm_details):
-        related_papers = author.get("related_papers") or []
-        papers = author.get("papers") or []
-
-        if index == 0:
-            visible_related_papers = related_papers[:LLM_TARGET_AUTHOR_PAPER_LIMIT]
-            author["related_papers"] = visible_related_papers
-            if "papers" in author:
-                author["papers"] = papers[:LLM_TARGET_AUTHOR_PAPER_LIMIT]
-        else:
-            visible_related_papers = []
-            author["related_papers"] = []
-            if "papers" in author:
-                author["papers"] = []
-
-        if "paper_count_in_results" in author:
-            author["paper_count_in_results"] = len(visible_related_papers)
-
-    return llm_details
-
-
-def build_field_search_llm_details(author_details: List[dict]) -> List[dict]:
-    """Only expose the old top-10 author slice to the answer model."""
-    return copy.deepcopy((author_details or [])[:LLM_AUTHOR_TOP_K])
-
+initialize_llms()
 
 @traceable(run_type="llm", name="Route Node")
 def route_node(state: BaseState) -> BaseState:
@@ -162,21 +122,11 @@ def field_search_node(state: BaseState) -> Command[Literal["generate_response_no
         "message": f"正在搜索研究领域 '{query}' 的相关学者...",
         "data": {"query": query}
     }
-    query_expanded,search_results = paper_search(query=query, top_k=FIELD_SEARCH_FRONTEND_PAPER_TOP_K, test_mode=False)
-    author_details = author_rerank(
-        paper_results=search_results,
-        original_query=query,
-        max_authors=FRONTEND_AUTHOR_LIMIT,
-    )
-    llm_author_details = author_rerank(
-        paper_results=search_results[:FIELD_SEARCH_LLM_PAPER_TOP_K],
-        original_query=query,
-        max_authors=LLM_AUTHOR_TOP_K,
-    )
+    query_expanded,search_results = paper_search(query=query, top_k=500, test_mode=False)
+    author_details = author_rerank(paper_results=search_results, original_query=query)
     state["conversation"]["query_expansion"] = query_expanded
     state["conversation"]["original_query"] = query
     state["search"]["author_details"] = author_details
-    state["search"]["llm_author_details"] = build_field_search_llm_details(llm_author_details)
     return Command(goto="generate_response_node", update=state) 
 
 @traceable(run_type="tool", name="Name Search Node")
@@ -190,20 +140,13 @@ def name_search_node(state: BaseState) -> Command[Literal["route_node", "generat
         "message": f"正在搜索姓名包含 '{name}' 的学者...",
         "data": {"name": name}
     }
-    search_result = search_author_by_name(
-        author_name=name,
-        top_k=FRONTEND_AUTHOR_LIMIT,
-        target_paper_limit=FRONTEND_TARGET_AUTHOR_PAPER_LIMIT,
-        related_paper_limit=FRONTEND_RELATED_AUTHOR_PAPER_LIMIT,
-        test_mode=False,
-    )
+    search_result = search_author_by_name(author_name=name, top_k=100, test_mode=False)
     if search_result["results"] == [] and search_result["candidates"] == []:
         # 情况2：没有结果，发送 AIMessage 说明查找失败，然后 Interrupt 等待用户新输入
         state["conversation"]["messages"].append(AIMessage(content=f"未找到姓名包含 '{name}' 的学者，请重新检索。"))
         state["search"]["need_selection"] = False
         state["search"]["candidates"] = []
         state["search"]["author_details"] = []
-        state["search"]["llm_author_details"] = []
         # Interrupt 等待用户新输入，返回值即为用户的回复
         user_input = interrupt({"type": "search_failed"})
         # 用户输入后，将输入作为新的 HumanMessage 添加到消息历史
@@ -231,7 +174,6 @@ def name_search_node(state: BaseState) -> Command[Literal["route_node", "generat
     else:
         # 情况1：只有一个作者结果，将结果放入 author_details，然后转到 generate_response_node
         state["search"]["author_details"] = search_result["results"]
-        state["search"]["llm_author_details"] = build_author_lookup_llm_details(search_result["results"])
         state["search"]["need_selection"] = False
         state["search"]["candidates"] = []
         return Command(goto="generate_response_node", update=state)
@@ -248,16 +190,8 @@ def id_search_node(state: BaseState) -> Command[Literal["route_node", "generate_
         "data": {"id": id}
     }
     # 调用 author_search 函数获取搜索结果
-    search_result = author_search(
-        scholar_id=id,
-        top_k=FRONTEND_AUTHOR_LIMIT,
-        target_paper_limit=FRONTEND_TARGET_AUTHOR_PAPER_LIMIT,
-        related_paper_limit=FRONTEND_RELATED_AUTHOR_PAPER_LIMIT,
-        test_mode=False,
-    )
+    search_result = author_search(scholar_id=id, top_k=100, test_mode=False)
     if search_result == []:
-        state["search"]["author_details"] = []
-        state["search"]["llm_author_details"] = []
         # 情况1：没有结果，发送 AIMessage 说明查找失败，然后 Interrupt 等待用户新输入
         state["conversation"]["messages"].append(AIMessage(content=f"未找到学工号为 '{id}' 的学者，请确认学工号是否正确，或尝试其他搜索方式。"))
         # Interrupt 等待用户新输入
@@ -269,7 +203,6 @@ def id_search_node(state: BaseState) -> Command[Literal["route_node", "generate_
     else:
         # 情况2：找到结果，然后转到 generate_response_node
         state["search"]["author_details"] = search_result
-        state["search"]["llm_author_details"] = build_author_lookup_llm_details(search_result)
         return Command(goto="generate_response_node", update=state)
         
 @traceable(run_type="tool", name="Clarification Node")
@@ -322,9 +255,7 @@ def generate_response_node(state: BaseState) -> Command[Literal["route_node"]]:
         "data": {"author_count": len(state["search"]["author_details"])}
     }
     # 获取作者详细信息
-    search_state = state["search"]
-    author_details_for_llm = search_state.get("llm_author_details") or search_state.get("author_details", [])
-    author_details = author_details_for_llm[:LLM_AUTHOR_TOP_K]
+    author_details = state["search"]["author_details"][:10]  # 只取前10个
     # 将最近的几条消息提取出来
     recent_messages = state["conversation"]["messages"][-5:]
     # 获取最新的人类消息
@@ -402,7 +333,6 @@ if __name__ == "__main__":
         },
         "search": {
             "author_details": [],
-            "llm_author_details": [],
             "candidates": [],
             "need_selection": False
         },

@@ -801,6 +801,9 @@ async def intelligent_search_stream(query: str = Form(...), session_id: str = Fo
     session_data = sessions[session_id]
     
     async def generate_stream():
+        request_started_at = time.perf_counter()
+        elapsed_ms = None
+
         try:
             # 创建异步智能代理引擎
             engine = await create_async_agent_engine()
@@ -820,7 +823,7 @@ async def intelligent_search_stream(query: str = Form(...), session_id: str = Fo
             
             # 在后台任务中运行智能代理
             async def run_agent():
-                nonlocal state
+                nonlocal state, elapsed_ms
                 try:
                     # 在执行前先将用户查询添加到对话历史中，确保上下文完整
                     session_data.conversation_history.append({"role": "user", "content": query})
@@ -851,6 +854,7 @@ async def intelligent_search_stream(query: str = Form(...), session_id: str = Fo
                         'error': str(e)
                     }
                 finally:
+                    elapsed_ms = int((time.perf_counter() - request_started_at) * 1000)
                     # 执行完成后发送 None 作为结束信号
                     if not session_data.interrupted:
                         await event_queue.put(None)
@@ -861,6 +865,7 @@ async def intelligent_search_stream(query: str = Form(...), session_id: str = Fo
                         assistant_message = {
                             "role": "assistant",
                             "content": "",  # 始终保存最终回答
+                            "elapsed_ms": elapsed_ms,
                             "steps": []  # 所有步骤（思考、工具调用、反思）
                         }
                         
@@ -992,7 +997,8 @@ async def intelligent_search_stream(query: str = Form(...), session_id: str = Fo
                     # 发送停止事件
                     data = {
                         "type": "stop",
-                        "reason": "user_requested"
+                        "reason": "user_requested",
+                        "elapsed_ms": int((time.perf_counter() - request_started_at) * 1000)
                     }
                     yield f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
                     break
@@ -1124,23 +1130,29 @@ async def intelligent_search_stream(query: str = Form(...), session_id: str = Fo
             
             # 发送最终答案
             if state and state.get('final_answer') and not session_data.interrupted:
+                final_elapsed_ms = elapsed_ms if elapsed_ms is not None else int((time.perf_counter() - request_started_at) * 1000)
                 data = {
                     "type": "answer",
-                    "content": state['final_answer']
+                    "content": state['final_answer'],
+                    "elapsed_ms": final_elapsed_ms
                 }
                 yield f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
                 await asyncio.sleep(0.1)
             
             # 发送完成信号
             if not session_data.interrupted:
+                final_elapsed_ms = elapsed_ms if elapsed_ms is not None else int((time.perf_counter() - request_started_at) * 1000)
                 data = {
-                    "type": "complete"
+                    "type": "complete",
+                    "elapsed_ms": final_elapsed_ms
                 }
                 yield f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
         except Exception as e:
+            elapsed_ms = int((time.perf_counter() - request_started_at) * 1000)
             data = {
                 "type": "error",
-                "message": str(e)
+                "message": str(e),
+                "elapsed_ms": elapsed_ms
             }
             try:
                 yield f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
@@ -1286,13 +1298,17 @@ async def get_session_messages(session_id: str):
                                 steps_data.append(step_info)
                             
                             # 构建包含步骤数据的 HTML，前端会解析并渲染
-                            content_html = build_assistant_response_with_steps(msg.get("content", ""), steps_data)
+                            content_html = build_assistant_response_with_steps(
+                                msg.get("content", ""),
+                                steps_data,
+                                elapsed_ms=msg.get("elapsed_ms")
+                            )
                         elif isinstance(msg.get("full_response"), dict):
                             # 旧格式：使用 full_response 字段
                             content_html = build_assistant_response_html(msg["full_response"])
                         else:
                             # 简单的文本响应
-                            content_html = f'<div class="answer-event"><div class="answer-content">{convert_markdown_to_html(msg.get("content", ""))}</div></div>'
+                            content_html = build_answer_event_html(msg.get("content", ""), elapsed_ms=msg.get("elapsed_ms"))
                         message_obj["content"] = content_html
                     messages.append(message_obj)
                 return {"messages": messages, "sessionId": session_id}
@@ -1330,7 +1346,8 @@ async def get_session_messages(session_id: str):
                         "thinking_steps": [],
                         "tool_calls": [],
                         "reflections": [],
-                        "final_answer": final_answer
+                        "final_answer": final_answer,
+                        "elapsed_ms": msg.get("elapsed_ms")
                     }
                     
                     for step in msg.get("steps", []):
@@ -1362,12 +1379,62 @@ async def get_session_messages(session_id: str):
                     content_html = build_assistant_response_html(msg["full_response"])
                 else:
                     # 简单的文本响应
-                    content_html = f'<div class="answer-event"><div class="answer-content">{convert_markdown_to_html(msg.get("content", ""))}</div></div>'
+                    content_html = build_answer_event_html(msg.get("content", ""), elapsed_ms=msg.get("elapsed_ms"))
                 message_obj["content"] = content_html
             messages.append(message_obj)
         return {"messages": messages, "sessionId": session_id}
     else:
         return {"messages": [], "sessionId": session_id}
+
+
+def format_elapsed_label(elapsed_ms):
+    """Format elapsed milliseconds for server-rendered historical answers."""
+    try:
+        total_seconds = max(0, float(elapsed_ms) / 1000)
+    except (TypeError, ValueError):
+        return None
+
+    if total_seconds < 60:
+        return f"{total_seconds:.1f} 秒" if total_seconds < 10 else f"{round(total_seconds)} 秒"
+
+    minutes = int(total_seconds // 60)
+    seconds = round(total_seconds % 60)
+    return f"{minutes} 分 {seconds} 秒"
+
+
+def build_answer_event_html(final_answer, elapsed_ms=None):
+    """Build the final-answer block with reusable actions."""
+    elapsed_label = format_elapsed_label(elapsed_ms)
+    runtime_html = ""
+    if elapsed_label:
+        runtime_html = f'''
+            <div class="event-item runtime-event">
+                <div class="answer-runtime completed">
+                    <span class="runtime-dot"></span>
+                    <span class="runtime-text">已完成 · 用时 {elapsed_label}</span>
+                </div>
+            </div>
+        '''
+
+    return f'''
+        {runtime_html}
+        <div class="answer-event">
+            <div class="answer-content">
+                {convert_markdown_to_html(final_answer)}
+            </div>
+            <textarea class="answer-markdown-source" hidden readonly>{escape_html(final_answer)}</textarea>
+            <div class="answer-toolbar" aria-label="答案操作">
+                <button type="button" class="toolbar-button" data-answer-action="copy" title="复制答案">
+                    <svg viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg"><rect x="7" y="6" width="9" height="11" rx="2" stroke="currentColor" stroke-width="1.5"/><path d="M4 13V5C4 3.89543 4.89543 3 6 3H12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+                    <span>复制</span>
+                </button>
+                <button type="button" class="toolbar-button" data-answer-action="save" title="保存为 Markdown">
+                    <svg viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M10 3V12M10 12L6.5 8.5M10 12L13.5 8.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 15.5H16" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+                    <span>保存为 Markdown</span>
+                </button>
+            </div>
+        </div>
+    '''
 
 
 def build_assistant_response_html(response_data):
@@ -1466,19 +1533,7 @@ def build_assistant_response_html(response_data):
     # 添加最终答案
     final_answer = response_data.get("final_answer", "")
     if final_answer:
-        html_parts.append(f'''
-            <div class="event-item">
-                <div class="answer-event">
-                    <div class="answer-content">
-                        {convert_markdown_to_html(final_answer)}
-                    </div>
-                    <div class="answer-actions">
-                        <button class="copy-btn" onclick="copyAnswer(this)">复制</button>
-                        <button class="add-kb-btn" onclick="addToKnowledgeBase(this)">加入知识库</button>
-                    </div>
-                </div>
-            </div>
-        ''')
+        html_parts.append(build_answer_event_html(final_answer, elapsed_ms=response_data.get("elapsed_ms")))
     
     html_parts.append('</div>')
     html_parts.append('</div>')
@@ -1486,7 +1541,7 @@ def build_assistant_response_html(response_data):
     return "".join(html_parts)
 
 
-def build_assistant_response_with_steps(final_answer, steps_data):
+def build_assistant_response_with_steps(final_answer, steps_data, elapsed_ms=None):
     """构建助手响应的 HTML，包含步骤数据供前端渲染"""
     # 将步骤数据编码为 JSON，嵌入到 HTML 中
     # 前端会解析这个 JSON 并使用 addThinkingStep、addToolStep 等函数渲染
@@ -1501,7 +1556,8 @@ def build_assistant_response_with_steps(final_answer, steps_data):
         if final_answer:
             steps_data.append({
                 "type": "final_answer",
-                "content": final_answer
+                "content": final_answer,
+                "elapsed_ms": elapsed_ms
             })
         
         steps_json = json.dumps(steps_data, ensure_ascii=False)
@@ -1510,7 +1566,8 @@ def build_assistant_response_with_steps(final_answer, steps_data):
         # 如果没有步骤但有最终回答，创建一个只包含最终回答的步骤数组
         steps_json = json.dumps([{
             "type": "final_answer",
-            "content": final_answer
+            "content": final_answer,
+            "elapsed_ms": elapsed_ms
         }], ensure_ascii=False)
         html_parts.append(f'<script type="application/json" class="steps-data">{steps_json}</script>')
     

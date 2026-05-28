@@ -1,3 +1,4 @@
+import math
 from typing import List, Optional
 
 from database import cosine_similarity_score, db_connection
@@ -5,7 +6,9 @@ from database import cosine_similarity_score, db_connection
 
 MAX_SIMILAR_AUTHORS = 100
 TARGET_AUTHOR_PAPER_LIMIT = 100
-RELATED_AUTHOR_PAPER_LIMIT = 10
+RELATED_AUTHOR_MAX_PAPER_LIMIT = 30
+RELATED_AUTHOR_PAPER_LIMIT = RELATED_AUTHOR_MAX_PAPER_LIMIT
+RELATED_AUTHOR_SCORE_THRESHOLD = 0.45
 
 
 def bounded_limit(value, default: int, maximum: int) -> int:
@@ -17,6 +20,34 @@ def bounded_limit(value, default: int, maximum: int) -> int:
     if limit < 0:
         return 0
     return min(limit, maximum)
+
+
+def bounded_score_threshold(value, default: float = RELATED_AUTHOR_SCORE_THRESHOLD) -> float:
+    try:
+        threshold = float(value)
+    except (TypeError, ValueError):
+        threshold = default
+
+    return max(0.0, min(1.0, threshold))
+
+
+def related_paper_limit_for_score(
+    score: float,
+    threshold: float = RELATED_AUTHOR_SCORE_THRESHOLD,
+    maximum: int = RELATED_AUTHOR_MAX_PAPER_LIMIT,
+) -> int:
+    """Map author similarity to the number of papers shown for that author."""
+    maximum = bounded_limit(maximum, RELATED_AUTHOR_MAX_PAPER_LIMIT, RELATED_AUTHOR_MAX_PAPER_LIMIT)
+    threshold = bounded_score_threshold(threshold)
+
+    if maximum <= 0 or score < threshold:
+        return 0
+
+    if threshold >= 1.0:
+        return maximum if score >= 1.0 else 0
+
+    ratio = (score - threshold) / (1.0 - threshold)
+    return max(1, min(maximum, math.ceil(ratio * maximum)))
 
 
 def normalize_scholar_id(scholar_id: str) -> str:
@@ -69,6 +100,7 @@ def author_search(
     top_k: int = MAX_SIMILAR_AUTHORS,
     target_paper_limit: int = TARGET_AUTHOR_PAPER_LIMIT,
     related_paper_limit: int = RELATED_AUTHOR_PAPER_LIMIT,
+    related_score_threshold: float = RELATED_AUTHOR_SCORE_THRESHOLD,
     test_mode: bool = True,
 ) -> List[dict]:
     """Search for scholars similar to a given scholar using pgvector cosine distance."""
@@ -82,8 +114,9 @@ def author_search(
     related_paper_limit = bounded_limit(
         related_paper_limit,
         RELATED_AUTHOR_PAPER_LIMIT,
-        RELATED_AUTHOR_PAPER_LIMIT,
+        RELATED_AUTHOR_MAX_PAPER_LIMIT,
     )
+    related_score_threshold = bounded_score_threshold(related_score_threshold)
 
     with db_connection(db_path) as db:
         def search_similar_authors(target_scholar_id: str, limit: int = 25):
@@ -134,6 +167,10 @@ def author_search(
             if not scholar_id_result:
                 continue
 
+            search_score = round(cosine_similarity_score(distance), 4)
+            if i != 0 and search_score < related_score_threshold:
+                continue
+
             formatted_author = {
                 "name": name,
                 "department": department,
@@ -141,11 +178,21 @@ def author_search(
                 "total_paper_count": paper_count,
                 "paper_count_in_results": 0,
                 "llm_explain": llm_explain,
-                "search_score": round(cosine_similarity_score(distance), 4),
+                "search_score": search_score,
+                "paper_display_limit": 0,
                 "related_papers": [],
             }
 
-            paper_limit = target_paper_limit if i == 0 else related_paper_limit
+            paper_limit = (
+                target_paper_limit
+                if i == 0
+                else related_paper_limit_for_score(
+                    search_score,
+                    threshold=related_score_threshold,
+                    maximum=related_paper_limit,
+                )
+            )
+            formatted_author["paper_display_limit"] = paper_limit
             papers = get_author_papers(db, scholar_id_result, limit=paper_limit) if paper_limit else []
             formatted_author["related_papers"] = [
                 {
@@ -153,7 +200,7 @@ def author_search(
                     "venue": paper[2],
                     "keywords": paper[3],
                     "publish_time": paper[4],
-                    "similarity_score": 1.0,
+                    "similarity_score": 1.0 if i == 0 else search_score,
                     "authors": paper[5],
                 }
                 for paper in papers
