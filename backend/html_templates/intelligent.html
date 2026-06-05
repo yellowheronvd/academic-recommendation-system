@@ -2790,9 +2790,7 @@
                 typeof Response !== 'undefined' &&
                 Response.prototype &&
                 ('body' in Response.prototype);
-            const preferXhrStream = /firefox/i.test(navigator.userAgent) || !supportsFetchStream;
-
-            const streamPromise = preferXhrStream ? streamWithXhr() : streamWithFetch();
+            const streamPromise = supportsFetchStream ? streamWithFetch() : streamWithXhr();
             streamPromise.catch(error => {
                 console.error('Error:', error);
                 finishRequestUi('error');

@@ -96,6 +96,18 @@ def display_tool_name(tool_name: str) -> str:
     """Normalize internal tool names before showing them in the UI."""
     return "author_search" if tool_name == "batch_author_search" else tool_name
 
+def sse_stream_response(generator):
+    """Create an SSE response with headers that avoid browser/proxy buffering."""
+    return StreamingResponse(
+        generator,
+        media_type="text/event-stream; charset=utf-8",
+        headers={
+            "Cache-Control": "no-cache, no-transform",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no"
+        }
+    )
+
 # 会话存储，用于保存图实例和状态
 sessions = {}
 
@@ -499,15 +511,7 @@ async def search_stream(query: str = Form(...), session_id: str = Cookie(None)):
                 # 其他错误，继续执行
                 pass
     
-    return StreamingResponse(
-        generate_stream(),
-        media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "Connection": "keep-alive",
-            "X-Accel-Buffering": "no"
-        }
-    )
+    return sse_stream_response(generate_stream())
 
 # 恢复中断的对话
 @app.post("/resume/stream")
@@ -743,15 +747,7 @@ async def resume_stream(query: str = Form(...), session_id: str = Cookie(None)):
                 # 其他错误，继续执行
                 pass
     
-    return StreamingResponse(
-        generate_stream(),
-        media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "Connection": "keep-alive",
-            "X-Accel-Buffering": "no"
-        }
-    )
+    return sse_stream_response(generate_stream())
 
 # 新对话路由
 @app.post("/new_chat")
@@ -1166,15 +1162,7 @@ async def intelligent_search_stream(query: str = Form(...), session_id: str = Fo
             # 重置中断状态
             session_data.interrupted = False
     
-    return StreamingResponse(
-        generate_stream(),
-        media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "Connection": "keep-alive",
-            "X-Accel-Buffering": "no"
-        }
-    )
+    return sse_stream_response(generate_stream())
 
 # 停止智能代理执行的路由
 @app.post("/intelligent/stop")

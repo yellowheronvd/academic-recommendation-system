@@ -1098,8 +1098,7 @@
                 typeof Response !== 'undefined' &&
                 Response.prototype &&
                 ('body' in Response.prototype);
-            const preferXhrStream = /firefox/i.test(navigator.userAgent) || !supportsFetchStream;
-            const streamPromise = preferXhrStream ? streamWithXhr() : streamWithFetch();
+            const streamPromise = supportsFetchStream ? streamWithFetch() : streamWithXhr();
 
             streamPromise.catch(error => {
                 console.error('Error:', error);
@@ -1215,18 +1214,6 @@
         }
         
         // 事件监听器
-        document.getElementById('sendButton').addEventListener('click', function() {
-            const event = new Event('submit');
-            document.querySelector('.input-area').dispatchEvent(event);
-        });
-        
-        document.getElementById('messageInput').addEventListener('keypress', function(e) {
-            if (e.key === 'Enter') {
-                const event = new Event('submit');
-                document.querySelector('.input-area').dispatchEvent(event);
-            }
-        });
-        
         document.getElementById('newChatButton').addEventListener('click', startNewChat);
         
         let originalModalContent = '';

@@ -10,6 +10,7 @@ sqlite-vec
 # AI相关
 langgraph   
 langchain
+langchain-openai
 openai
 
 # 数据处理

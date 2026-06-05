@@ -1,10 +1,25 @@
 import os
-from dashscope import Generation
+from dashscope import MultiModalConversation
 import dashscope
 import time
 from dotenv import load_dotenv
 load_dotenv()
 dashscope.base_http_api_url = 'https://dashscope.aliyuncs.com/api/v1'
+
+QUERY_EXPAND_MODEL = "qwen3.6-flash-2026-04-16"
+
+
+def _extract_response_text(response) -> str:
+    status_code = getattr(response, "status_code", 200)
+    if status_code != 200:
+        code = getattr(response, "code", "")
+        message = getattr(response, "message", "")
+        raise RuntimeError(f"Qwen query expansion failed: status={status_code}, code={code}, message={message}")
+
+    content = response.output.choices[0].message.content
+    if isinstance(content, list):
+        return "".join(item.get("text", "") for item in content if isinstance(item, dict)).strip()
+    return str(content).strip()
 
 
 def query_expand(query: str) -> str:
@@ -31,17 +46,17 @@ def query_expand(query: str) -> str:
     输入：{query}
     """
 
-    response = Generation.call(
+    response = MultiModalConversation.call(
         api_key = os.getenv("question_translate_API_KEY"),
-        model="qwen-flash-2025-07-28",
-        messages=[{'role': 'user', 'content': advanced_prompt.format(query=query)}],
-        result_format="message",
+        model=QUERY_EXPAND_MODEL,
+        messages=[{'role': 'user', 'content': [{'text': advanced_prompt.format(query=query)}]}],
+        enable_thinking=False,
     )
     
 
 
     # print(f"deepseek res: {res['message']['content']}")
-    return response.output.choices[0].message.content
+    return _extract_response_text(response)
 
 if __name__ == '__main__':
     query = '后训练和微调有什么区别？'

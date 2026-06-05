@@ -23,6 +23,9 @@ from intent_detect import intent_detect
 
 load_dotenv()
 
+QWEN_CHAT_MODEL = "qwen3.6-flash-2026-04-16"
+QWEN_NON_THINKING_BODY = {"enable_thinking": False}
+
 class AgentState(TypedDict):
     """智能体状态"""
     round_steps: List[Dict[str, Any]]  # 推理步骤列表
@@ -1065,11 +1068,12 @@ class ToolRegistry:
 def initialize_llm():
     """初始化语言模型"""
     llm = init_chat_model(
-        "qwen3.5-flash",
+        QWEN_CHAT_MODEL,
         model_provider="openai",
         base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
         api_key=os.getenv("agent_API_KEY"),
         temperature=0.0,
+        extra_body=QWEN_NON_THINKING_BODY,
     )
     return llm
 

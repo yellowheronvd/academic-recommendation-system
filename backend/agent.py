@@ -10,6 +10,9 @@ from langgraph.checkpoint.memory import MemorySaver
 from dotenv import load_dotenv
 load_dotenv() 
 
+QWEN_CHAT_MODEL = "qwen3.6-flash-2026-04-16"
+QWEN_NON_THINKING_BODY = {"enable_thinking": False}
+
 # 导入外部模块
 from academic_paper_search import paper_search
 from academic_author_search_by_name import search_author_by_name
@@ -53,27 +56,30 @@ class BaseState(TypedDict):
 def initialize_llms():
     global llm1, llm2, llm3
     llm1 = init_chat_model(
-        "qwen3.5-flash",
+        QWEN_CHAT_MODEL,
         model_provider="openai",
         base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
         api_key= os.getenv("agent_API_KEY"),
-        temperature=0.0
+        temperature=0.0,
+        extra_body=QWEN_NON_THINKING_BODY,
     )
 
     llm2 = init_chat_model(
-        "qwen3.5-flash",
+        QWEN_CHAT_MODEL,
         model_provider="openai",
         base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
         api_key= os.getenv("agent_API_KEY"),
-        temperature=0.0
+        temperature=0.0,
+        extra_body=QWEN_NON_THINKING_BODY,
     )
 
     llm3 = init_chat_model(
-        "qwen3.5-flash",
+        QWEN_CHAT_MODEL,
         model_provider="openai",
         base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
         api_key= os.getenv("result_explanation_API_KEY"),
-        temperature=0.0
+        temperature=0.0,
+        extra_body=QWEN_NON_THINKING_BODY,
     )
 
 # 确保语言模型已初始化
